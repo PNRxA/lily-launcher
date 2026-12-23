@@ -4,6 +4,9 @@
 # - Publishing a release on GitHub, with that tag: builds the launcher and attaches it to that release.
 # If something fails on the way, "Re-run failed jobs". "Re-run all jobs" would refuse a tag that is there by then.
 #
+# Runners with macOS are scarce, so nothing waits for them: the job "mac" tests and builds on its own, and "publish-mac"
+# adds the archive to the release later. If only that failed or was cancelled, "Re-run failed jobs" repeats just that.
+#
 # "Run workflow" without "publish" is a trial: it builds the same, and leaves the archives with the run.
 name: Release
 
@@ -19,11 +22,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  # One publishing run at a time, however it was started. One more waits; yet another would take its place.
-  # Trials have a group of their own, so they never replace one that waits.
-  group: release-${{ (github.event_name == 'release' || inputs.publish) && 'publish' || github.ref }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -77,6 +75,8 @@ jobs:
   test:
     needs: version
     uses: ./.github/workflows/ci.yml
+    with:
+      skip-mac: true
 
   build:
     needs: version
@@ -88,19 +88,23 @@ jobs:
           # The oldest image there is: it determines the glibc that players need.
           - { platform: linux-x86_64, os: ubuntu-22.04 }
           - { platform: windows-x86_64, os: windows-latest }
-          - { platform: macos-universal, os: macos-latest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-    steps:
+      PLATFORM: ${{ matrix.platform }}
+    steps: &build
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+      # As in ci.yml, which tests the other systems. Here, so that it takes one Mac and not two.
+      - if: runner.os == 'macOS'
+        run: |
+          rustup component add clippy rustfmt
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Build and pack
-        env:
-          PLATFORM: ${{ matrix.platform }}
         run: |
           case "$PLATFORM" in
             macos-universal)
@@ -128,7 +132,7 @@ jobs:
           "${program[0]}" --version | grep '^lily-launcher [0-9]'
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.platform }}
+          name: ${{ env.PLATFORM }}
           path: |
             dist/*.tar.gz
             dist/*.zip
@@ -136,30 +140,44 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  mac:
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      PLATFORM: macos-universal
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps: *build
+
   publish:
+    # Everything or nothing, except for macOS.
     needs: [version, test, build]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write # to make the release and attach the archives
+    concurrency: &one-at-a-time
+      # Only these short jobs take turns, not whole runs, as one may wait for a Mac for hours.
+      group: release-publish
+      queue: max
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.version.outputs.tag }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
+          # Never the Mac's, even if it is there already.
+          pattern: "{linux,windows}-*"
           path: dist
           merge-multiple: true
-      - run: cd dist && sha256sum -- *.tar.gz *.zip | tee SHA256SUMS
       - name: Attach to the release
         if: github.event_name == 'release'
-        run: |
-          cd dist
-          # The checksums first: launchers may look at any moment.
-          gh release upload "$TAG" --clobber SHA256SUMS
-          gh release upload "$TAG" --clobber ./*.tar.gz ./*.zip
+        run: tools/attach.sh dist/*
       - name: Make the release
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -177,6 +195,36 @@ jobs:
             | select(.ref == "refs/tags/" + env.TAG and .object.sha != env.GITHUB_SHA) | .ref') ||
             fail "Could not look up the tags."
           [[ -z "$found" ]] || fail "There is a tag $TAG already, at another commit. Raise the version in Cargo.toml."
+          # An older version may get here after a newer one, if its run had to be repeated.
+          tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[]
+            | select((.draft or .prerelease | not) and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name') ||
+            fail "Could not look up the releases."
+          newest=$(printf '%s\n' "$tags" "$TAG" | sort -V | tail -1)
+          latest=false
+          if [[ "$newest" == "$TAG" ]]; then latest=true; fi
+          (cd dist && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
           # A draft until all files are uploaded, so nobody sees a release without them.
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest \
-            dist/SHA256SUMS dist/*.tar.gz dist/*.zip
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest="$latest" \
+            "$RUNNER_TEMP/SHA256SUMS" dist/*
+
+  publish-mac:
+    needs: [version, publish, mac]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # to attach the archive
+    concurrency: *one-at-a-time
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-universal
+          path: dist
+      - run: tools/attach.sh dist/*

@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    inputs:
+      skip-mac:
+        description: Leave out macOS, for a caller that tests it by itself
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,7 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        # Without the input, as for a push, it is all three.
+        os: ${{ fromJSON(inputs.skip-mac && '["ubuntu-22.04", "windows-latest"]' || '["ubuntu-22.04", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
