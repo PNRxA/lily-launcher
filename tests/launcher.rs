@@ -164,6 +164,8 @@ fn installs_updates_and_uninstalls() {
         // The archive did not say that it can run.
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(dir.join(program("")).metadata().unwrap().permissions().mode() & 0o111, 0o111);
+        let usual = world.store().game("pond").metadata().unwrap().permissions();
+        assert_eq!(dir.metadata().unwrap().permissions(), usual);
     }
 
     // Without the automatic updates a new release is only offered.
@@ -584,6 +586,10 @@ fn a_launcher_in_an_app_is_replaced_as_a_whole() {
     assert_eq!((view.launcher.installed.as_deref(), &view.launcher.error), (Some("v99.0.0"), &None));
     assert_eq!(mac.files(), (vec!["My Lily.app".into()], vec!["MacOS".into(), "new".into()]));
     assert_eq!(mac.version(), "lily-launcher 99.0.0");
+    // The folder it was made in was for one user alone; it is not.
+    let mode = |dir: PathBuf| dir.metadata().unwrap().permissions();
+    let folder = mac.world.temp.0.join("Applications");
+    assert_eq!(mode(folder.join("My Lily.app")), mode(folder));
 }
 
 #[cfg(unix)]

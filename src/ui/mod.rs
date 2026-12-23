@@ -25,7 +25,8 @@ const HEADER: f32 = 92.0;
 const GAP: f32 = 20.0;
 
 const WHY_ONLY_DOWNLOAD: &str = if cfg!(target_os = "macos") {
-    "To let it update itself, move Lily Launcher to the Applications folder in Finder and start it from there."
+    "To let it update itself, move Lily Launcher to the Applications folder in Finder and start it from there. If it \
+     is there already, or you are not an administrator, use a folder named Applications in your home folder instead."
 } else {
     "To let it update itself, move Lily Launcher to a folder of your own, not in Program Files or /usr, and start it \
      from there."
