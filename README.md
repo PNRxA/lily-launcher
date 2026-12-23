@@ -65,10 +65,17 @@ cargo test
 ## Releasing the launcher
 
 1. Set the version in `Cargo.toml`, run `cargo check` to have it in `Cargo.lock` too, and push.
-2. Publish a release on GitHub with that version as its tag, like `v0.2.0`.
+2. On GitHub, open *Actions*, *Release*, *Run workflow*, and tick *publish*. Or run
+   `gh workflow run release.yml -f publish=true`.
 
-The [workflow](.github/workflows/release.yml) builds it for all systems and attaches the archives. To try that without a
-release, start the workflow by hand.
+The [workflow](.github/workflows/release.yml) builds and tests it for all systems. If all of that succeeds, it makes the
+tag and the release, like `v0.2.0`, with the archives. Without *publish* it is a trial, and nothing is released.
+
+Publishing a release on GitHub by hand, with the version as its tag, still works: the workflow then attaches the
+archives to it. Prereleases can only be made that way.
+
+If something fails on the way, choose *Re-run failed jobs*. If `main` got a change to a workflow file in the meantime,
+GitHub may refuse to make the release; then start the workflow anew.
 
 ## Fonts
 

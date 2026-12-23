@@ -1,19 +1,29 @@
-# Publishing a release on GitHub, with the tag vX.Y.Z of the version in Cargo.toml, builds the
-# launcher and attaches it to that release. If something fails on the way, "Re-run failed jobs".
+# Two ways to release the version in Cargo.toml:
+# - "Run workflow" with "publish": builds the launcher, then makes the tag and the release vX.Y.Z with it.
+#   All in this run, as GitHub starts no workflows for a release that a workflow made.
+# - Publishing a release on GitHub, with that tag: builds the launcher and attaches it to that release.
+# If something fails on the way, "Re-run failed jobs". "Re-run all jobs" would refuse a tag that is there by then.
 #
-# "Run workflow" is a trial: it builds the same, and leaves the archives with the run.
+# "Run workflow" without "publish" is a trial: it builds the same, and leaves the archives with the run.
 name: Release
 
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this version as a release, if everything succeeds
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  # One publishing run at a time, however it was started. One more waits; yet another would take its place.
+  # Trials have a group of their own, so they never replace one that waits.
+  group: release-${{ (github.event_name == 'release' || inputs.publish) && 'publish' || github.ref }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,20 +37,42 @@ jobs:
   version:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: The tag has to be the version in Cargo.toml
-        if: github.event_name == 'release'
+      - name: See what to publish, and whether that is possible
+        id: plan
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          fail() { echo "::error::$1"; exit 1; }
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
-          if [[ "$TAG" != "v$version" ]]; then
-            echo "::error::The release needs the tag v$version, as Cargo.toml has version $version."
-            exit 1
+          export TAG="v$version"
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            [[ "$RELEASE_TAG" == "$TAG" ]] || fail "The release needs the tag $TAG, as Cargo.toml has version $version."
+            publish=true
+          elif [[ "$INPUT_PUBLISH" == true ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || fail "Releases are made from $DEFAULT_BRANCH, not from $GITHUB_REF."
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Only versions like 1.2.3 can be released this way, not '$version'. Publish a prerelease on GitHub by hand."
+            # Lists, because they are empty if there is nothing: any error is a real one.
+            # GitHub leaves drafts out for a token that cannot write. The publish job looks again and sees them.
+            found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .id') ||
+              fail "Could not look up the releases."
+            [[ -z "$found" ]] || fail "There is a release $TAG already. Raise the version in Cargo.toml."
+            found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .ref') ||
+              fail "Could not look up the tags."
+            [[ -z "$found" ]] || fail "There is a tag $TAG already. Raise the version in Cargo.toml."
+            publish=true
           fi
+          printf '%s\n' "tag=$TAG" "publish=$publish" >> "$GITHUB_OUTPUT"
 
   test:
     needs: version
@@ -105,24 +137,46 @@ jobs:
           overwrite: true
 
   publish:
-    needs: [test, build]
-    if: github.event_name == 'release'
+    needs: [version, test, build]
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write # to attach the archives
+      contents: write # to make the release and attach the archives
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name }}
+      - run: cd dist && sha256sum -- *.tar.gz *.zip | tee SHA256SUMS
+      - name: Attach to the release
+        if: github.event_name == 'release'
         run: |
           cd dist
-          sha256sum -- *.tar.gz *.zip | tee SHA256SUMS
           # The checksums first: launchers may look at any moment.
           gh release upload "$TAG" --clobber SHA256SUMS
           gh release upload "$TAG" --clobber ./*.tar.gz ./*.zip
+      - name: Make the release
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          # Again, now that drafts can be seen. A draft that an earlier attempt of this run left behind goes away.
+          fail() { echo "::error::$1"; exit 1; }
+          found=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG)
+            | "\(.id) \(.draft and .target_commitish == env.GITHUB_SHA and .author.login == "github-actions[bot]")"') ||
+            fail "Could not look up the releases."
+          while read -r id ours; do
+            [[ -n "$id" ]] || continue
+            [[ "$ours" == true ]] || fail "There is a release or draft $TAG already. Delete the draft, or raise the version in Cargo.toml."
+            gh api --method DELETE "repos/$GH_REPO/releases/$id"
+          done <<< "$found"
+          found=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[]
+            | select(.ref == "refs/tags/" + env.TAG and .object.sha != env.GITHUB_SHA) | .ref') ||
+            fail "Could not look up the tags."
+          [[ -z "$found" ]] || fail "There is a tag $TAG already, at another commit. Raise the version in Cargo.toml."
+          # A draft until all files are uploaded, so nobody sees a release without them.
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest \
+            dist/SHA256SUMS dist/*.tar.gz dist/*.zip
