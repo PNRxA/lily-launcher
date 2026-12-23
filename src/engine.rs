@@ -116,6 +116,8 @@ pub enum Online {
 #[derive(Clone, Debug, Default)]
 pub struct LauncherView {
     pub update: Option<String>,
+    /// The tag of that version. A newer release may be waiting for its download, so "the latest" can be another one.
+    pub tag: Option<String>,
     /// Without this there is only the download page.
     pub can_install: bool,
     pub job: Option<JobView>,
@@ -601,6 +603,7 @@ impl Mind {
             let found = releases::select(&list.unwrap_or_default(), platform, REPO, now()).candidate;
             self.launcher_candidate = found.filter(|c| order(&c.tag, "") > order(VERSION, ""));
             self.launcher.update = self.launcher_candidate.as_ref().map(|c| display(&c.tag));
+            self.launcher.tag = self.launcher_candidate.as_ref().map(|c| c.tag.clone());
             return;
         }
         let Some(entry) = self.entry(id) else { return };
@@ -839,7 +842,10 @@ impl Mind {
             }
             let temp = staged.temp.clone();
             match self.store.commit(id, *staged) {
-                Ok(installed) => entry.installed = Some(installed),
+                Ok(installed) => {
+                    entry.installed = Some(installed);
+                    entry.error = None; // of an attempt before
+                }
                 Err(e) => {
                     entry.skip = entry.update().cloned().map(|candidate| Skip { candidate, failed: true });
                     entry.error = Some(format!("Could not install it\nCould not install {}: {e}", entry.game.title));

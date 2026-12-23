@@ -20,6 +20,9 @@ From [the latest release](https://github.com/PNRxA/lily-launcher/releases/latest
 | macOS 11 or later | `…-macos-universal.zip` | Move the app to *Applications*. macOS refuses the first start: open *System Settings*, *Privacy & Security*, and choose *Open Anyway*. |
 | Linux, glibc 2.35 or later | `…-linux-x86_64.tar.gz` | Unpack it and start `lily-launcher`. On X11 it needs `libxkbcommon-x11`, which most desktops have. |
 
+If the latest release has no file for macOS yet, take it from
+[the one before](https://github.com/PNRxA/lily-launcher/releases).
+
 The programs are not signed, hence the warnings. Put the launcher in a folder of your own, not in *Program Files* or
 `/usr`, so that it can update itself. On macOS it only tells you about new versions and opens the download page.
 
@@ -36,7 +39,11 @@ Launchers that are already installed read both from the `main` branch, so nothin
 ### What a game's release has to look like
 
 The launcher takes the newest published release that has a download for the player's system. Drafts and prereleases do
-not count, and until the downloads are there it says "v1.2.0 is being built".
+not count, and until the download is there it says "v1.2.0 is being built", or after three hours that there is none.
+
+A system's archive may be added later, as macOS often takes longer to build. Its players keep the version before until
+then, and the launcher finds the new one by itself. Never replace the archives that are there: to those who have them,
+other files are an update.
 
 - The tag is a version: `v1.2.0`. The higher one is the newer one.
 - One archive per system, `.zip` or `.tar.gz`, with these words in its name, as in `hearthmoor-1.2.0-linux-x86_64.zip`:
@@ -47,7 +54,8 @@ not count, and until the downloads are there it says "v1.2.0 is being built".
 - Inside, at the top or in a single folder: the `.exe`, the `.x86_64`, or the `.app`. If there is more than one, name the
   right one in `games.toml`.
 
-GitHub computes the checksums by itself. Where it has none, a `SHA256SUMS` file in the release does.
+GitHub computes the checksums by itself. Where it has none, a `SHA256SUMS` file in the release does. An archive that is
+added later needs its line in there first.
 
 ## Developing
 
@@ -68,14 +76,16 @@ cargo test
 2. On GitHub, open *Actions*, *Release*, *Run workflow*, and tick *publish*. Or run
    `gh workflow run release.yml -f publish=true`.
 
-The [workflow](.github/workflows/release.yml) builds and tests it for all systems. If all of that succeeds, it makes the
-tag and the release, like `v0.2.0`, with the archives. Without *publish* it is a trial, and nothing is released.
+The [workflow](.github/workflows/release.yml) builds and tests it for all systems. Once Linux and Windows have
+succeeded, it makes the tag and the release, like `v0.2.0`, with their archives. The one for macOS is added when it is
+ready, which can take hours, as GitHub has few Macs. Without *publish* it is a trial, and nothing is released.
 
 Publishing a release on GitHub by hand, with the version as its tag, still works: the workflow then attaches the
 archives to it. Prereleases can only be made that way.
 
-If something fails on the way, choose *Re-run failed jobs*. If `main` got a change to a workflow file in the meantime,
-GitHub may refuse to make the release; then start the workflow anew.
+If something fails on the way, choose *Re-run failed jobs*. If that was only macOS, it is repeated alone and nothing
+that is published changes. While a Mac is still awaited, GitHub offers this only after *Cancel workflow*. If `main` got
+a change to a workflow file in the meantime, GitHub may refuse to make the release; then start the workflow anew.
 
 ## Fonts
 

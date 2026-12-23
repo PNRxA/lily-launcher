@@ -214,6 +214,58 @@ fn a_release_without_downloads_is_no_error() {
     assert_eq!((game.available.as_deref(), game.hint.as_deref()), (Some("v0.1.0"), Some("v0.2.0 is being built")));
 }
 
+/// macOS is often the last to be built, by hours.
+#[test]
+fn a_download_that_comes_later_is_picked_up() {
+    let world = World::new("later");
+    let old = || release("v0.1.0", &date(1), vec![pond("0.1.0", "")]);
+    world.fake.releases("pond", vec![old()]);
+    let player = world.start_with(|c| (c.check_every, c.check_every_building) = (3600, 1));
+    player.send(Command::Install("pond".into()));
+    player.installed("v0.1.0");
+
+    // What the others got, with the list of checksums as it is by then.
+    let own = File { digest: None, ..pond("0.2.0", "") };
+    let line = |f: &File| format!("{}  {}\n", fake::sha256(&f.bytes), f.name);
+    let other = file("pond-0.2.0-other.zip", b"x".to_vec());
+    let sums = |text: String| file("SHA256SUMS", text.into_bytes());
+    let new = |date: &str, files: Vec<File>| {
+        let first = vec![other.clone(), sums(line(&other))];
+        world.fake.releases("pond", vec![release("v0.2.0", date, if files.is_empty() { first } else { files }), old()]);
+    };
+    let downloads = || world.fake.count("/storage", 200);
+    let before = downloads();
+    let waits = |hint: &str| {
+        let game = player.pond(hint, |g| g.hint.as_deref() == Some(hint));
+        assert_eq!((game.installed.as_deref(), game.available, game.error), (Some("v0.1.0"), None, None));
+        assert_eq!((game.job, downloads()), (None, before));
+    };
+
+    // While it is young, the launcher looks again soon. Later it takes its time.
+    new("2099-01-01T00:00:00Z", vec![]);
+    player.refresh();
+    waits("v0.2.0 is being built");
+    let checks = player.engine.view().checks;
+    player.wait("checks at the faster pace", |v| v.checks > checks + 1);
+    new(&date(2), vec![]);
+    waits(&format!("v0.2.0 has no {} download", Platform::current().name()));
+    player.wait("the end of the check", |v| !v.checking);
+    let checks = player.engine.view().checks;
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(player.engine.view().checks, checks);
+
+    // Not in the checksums yet, against the rules: no harm, and the next check reads them again.
+    new(&date(2), vec![other.clone(), sums(line(&other)), own.clone()]);
+    player.refresh();
+    let game = player.pond("no checksum", |g| g.error.is_some());
+    assert!(game.error.unwrap().starts_with("No checksum yet"));
+    assert_eq!(game.installed.as_deref(), Some("v0.1.0"));
+    new(&date(2), vec![other.clone(), sums(line(&other) + &line(&own)), own.clone()]);
+    player.refresh();
+    let game = player.installed("v0.2.0");
+    assert_eq!((game.hint, game.available, game.error), (None, None, None));
+}
+
 #[test]
 fn bad_downloads_leave_the_old_version_alone() {
     let world = World::new("bad");
@@ -452,9 +504,11 @@ fn offers_only_newer_launchers() {
     let player = world.start();
     let view = player.engine.view();
     assert_eq!((view.launcher.update.as_deref(), view.launcher.can_install), (Some("v99.0.0"), false));
+    // The download page is that of the version with a download, not of the newest.
+    assert_eq!(view.launcher.tag.as_deref(), Some("v99.0.0"));
     world.fake.releases("lily-launcher", vec![launcher(launcher::VERSION), launcher("0.0.1")]);
     player.refresh();
-    player.wait("no offer", |v| v.launcher.update.is_none());
+    player.wait("no offer", |v| v.launcher.update.is_none() && v.launcher.tag.is_none());
 }
 
 const OK: (u16, &str) = (200, r#"{"service":"lilypad","status":"ok","version":"1.2.3","rooms":[1]}"#);

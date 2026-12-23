@@ -115,7 +115,10 @@ impl App {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
             }
-            _ => open_url(&format!("https://github.com/{OWNER}/{REPO}/releases")),
+            _ => {
+                let page = launcher.tag.as_ref().map_or(String::new(), |tag| format!("/tag/{tag}"));
+                open_url(&format!("https://github.com/{OWNER}/{REPO}/releases{page}"));
+            }
         }
     }
 
