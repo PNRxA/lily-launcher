@@ -8,11 +8,10 @@
 #   linux, windows, macos   the program to start, if the launcher does not find it by itself:
 #                           a path inside the archive, below its top folder
 #
-#   online   true once friends can join through Lilypad, the service for online play. If that is not
-#            available, the launcher says so; nobody is kept from playing.
+#   online   true once the game can be hosted and joined by code, through Lilypad. It gets a tag then.
 #
 # The service itself goes in an entry of its own, as "HOST[:PORT][/PIN]", the way the games write it.
-# Without that entry the launcher does not mention online play:
+# The launcher shows whether it is up. Without that entry it does not mention online play at all:
 #
 #   [online]
 #   server = "…"

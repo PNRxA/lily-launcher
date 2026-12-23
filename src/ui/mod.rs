@@ -142,7 +142,7 @@ impl App {
         for (i, game) in view.games.iter().enumerate() {
             let rect = place(i);
             let mut ui = ui.new_child(UiBuilder::new().scope_id(Id::unique(("card", &game.game.id))).max_rect(rect));
-            if let Some(dialog) = card::show(&mut ui, rect, game, view.online, &mut self.art, &self.engine) {
+            if let Some(dialog) = card::show(&mut ui, rect, game, &mut self.art, &self.engine) {
                 self.dialog = Some(dialog);
             }
         }

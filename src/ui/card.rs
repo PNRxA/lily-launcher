@@ -1,10 +1,10 @@
 //! One game: its cover, what it is, and the one button that does the obvious thing.
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Painter, Popup, PopupCloseBehavior, Pos2, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, pos2, text::LayoutJob, vec2,
+    Align2, Color32, CornerRadius, Popup, PopupCloseBehavior, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind,
+    Ui, WidgetInfo, pos2, text::LayoutJob, vec2,
 };
-use launcher::engine::{Command, Engine, GameView, JobView, Online, Phase};
+use launcher::engine::{Command, Engine, GameView, JobView, Phase};
 
 use super::{
     art::{self, Art},
@@ -17,14 +17,7 @@ use super::{
 pub const BODY: f32 = 180.0;
 const RADIUS: u8 = 16;
 
-pub fn show(
-    ui: &mut Ui,
-    rect: Rect,
-    view: &GameView,
-    online: Option<Online>,
-    art: &mut Art,
-    engine: &Engine,
-) -> Option<Dialog> {
+pub fn show(ui: &mut Ui, rect: Rect, view: &GameView, art: &mut Art, engine: &Engine) -> Option<Dialog> {
     let id = &view.game.id;
     let hover = ui.interact(rect, ui.scope_id(), Sense::hover());
     let inside = hover.contains_pointer();
@@ -43,8 +36,8 @@ pub fn show(
         let title = painter.layout(view.game.title.clone(), serif(34.0), CREAM, cover.width() - 40.0);
         painter.galley(cover.center() - title.size() / 2.0, title, CREAM);
     }
-    if let Some(online) = online.filter(|_| view.game.online) {
-        online_tag(&painter, cover.right_top() + vec2(-12.0, 12.0), online == Online::Available);
+    if view.online_play {
+        online_tag(ui, cover.right_top() + vec2(-12.0, 12.0));
     }
     painter.rect_stroke(
         rect,
@@ -85,14 +78,15 @@ pub fn show(
     dialog
 }
 
-/// Marks games with online play, in the corner of the picture. Without the service it is only an outline.
-fn online_tag(painter: &Painter, corner: Pos2, available: bool) {
-    let color = if available { CREAM } else { FAINT };
-    let text = painter.layout_no_wrap("Online".into(), bold(13.0), color);
-    let rect = Rect::from_min_max(corner - vec2(text.size().x + 32.0, 0.0), corner + vec2(0.0, 25.0));
-    painter.rect_filled(rect, 12.5, DEEP.gamma_multiply(if available { 0.88 } else { 0.7 }));
-    theme::dot(painter, rect.left_center() + vec2(14.0, 0.0), if available { LEAF } else { FAINT }, available);
-    painter.galley(rect.left_center() + vec2(23.0, -text.size().y / 2.0), text, color);
+/// Marks games that can be hosted and joined by code, in the corner of the picture.
+fn online_tag(ui: &Ui, corner: Pos2) {
+    let text = ui.painter().layout_no_wrap("Online play".into(), bold(13.0), CREAM);
+    let rect = Rect::from_min_max(corner - vec2(text.size().x + 22.0, 0.0), corner + vec2(0.0, 25.0));
+    ui.painter().rect_filled(rect, 12.5, DEEP.gamma_multiply(0.88));
+    ui.painter().galley(rect.center() - text.size() / 2.0, text, CREAM);
+    let response = ui.interact(rect, ui.scope_id().with("online"), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, "Online play"));
+    response.on_hover_text("Host a game or join friends with a code.");
 }
 
 fn format(font_id: eframe::egui::FontId, color: Color32) -> eframe::egui::TextFormat {

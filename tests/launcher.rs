@@ -489,8 +489,10 @@ fn shows_whether_online_play_is_available() {
     use Online::{Available, Checking, Unavailable};
     let world = World::new("online");
     world.fake.releases("pond", vec![release("v0.1.0", &date(1), vec![pond("0.1.0", "")])]);
-    // Without a service there is nothing to say.
+    // Without a service there is nothing to say, not even about games made for it.
+    world.fake.put("/raw/PNRxA/lily-launcher/main/games.toml", format!("{LIST}online = true\n"));
     let player = world.start();
+    assert!(player.engine.view().games.iter().all(|g| !g.online_play));
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(player.engine.view().online, None);
     assert_eq!(world.fake.count("/status", 404), 0);
@@ -553,8 +555,9 @@ fn the_online_service_is_not_pestered_and_blocks_nothing() {
     assert_eq!(world.fake.count("/status", 503), 1);
 
     player.send(Command::Install("pond".into()));
-    assert!(!player.installed("v0.1.0").game.online);
-    assert!(player.engine.view().games[1].game.online);
+    // The tag is about the game, not about how the service is.
+    assert!(!player.installed("v0.1.0").online_play);
+    assert!(player.engine.view().games[1].online_play);
 }
 
 #[test]

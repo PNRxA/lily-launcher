@@ -5,8 +5,9 @@
 //! ```
 //!
 //! While it runs, type a line: `new <id>` publishes a newer version of a game, `empty <id>` one
-//! without downloads, `bad <id>` one with a wrong checksum, `limit` and `ok` switch the rate limit, and
-//! `online ok`, `online draining` and so on the state of the service for online play.
+//! without downloads, `bad <id>` one with a wrong checksum, `limit` and `ok` switch the rate limit,
+//! `online ok`, `online draining` and so on the state of the service for online play, and
+//! `launcher <file>` publishes a launcher, as tools/package.py makes it.
 
 #[path = "../tests/fake/mod.rs"]
 mod fake;
@@ -130,7 +131,18 @@ fn main() {
             }
             ("ok", _) => fake.refuse(None),
             ("online", Some(status)) => online(status),
-            _ => println!("new <id>, empty <id>, bad <id>, limit, ok, online <status>"),
+            ("launcher", Some(path)) => match std::fs::read(path) {
+                Ok(bytes) => {
+                    let name = path.rsplit('/').next().unwrap();
+                    let version = name.split('-').nth(2).unwrap_or_default();
+                    fake.releases(
+                        "lily-launcher",
+                        vec![release(&format!("v{version}"), &date(0), vec![file(name, bytes)])],
+                    );
+                }
+                Err(e) => println!("{e}"),
+            },
+            _ => println!("new <id>, empty <id>, bad <id>, limit, ok, online <status>, launcher <file>"),
         }
         println!("done");
     }

@@ -143,6 +143,8 @@ pub struct GameView {
     /// A few words, and the details from the second line on.
     pub error: Option<String>,
     pub notes: Vec<Note>,
+    /// Whether it can be hosted and joined by code, were the service up. Without one it cannot.
+    pub online_play: bool,
     pub cover: Option<PathBuf>,
 }
 
@@ -523,6 +525,7 @@ impl Mind {
             job: self.job(id),
             running: entry.running(),
             error: entry.error.clone(),
+            online_play: entry.game.online && self.service.is_some(),
             notes: entry.releases.iter().flatten().take(10).map(note).collect(),
             cover: Some(self.github.cover_path(id)).filter(|p| p.is_file()),
         }
