@@ -25,6 +25,7 @@ server = "lilypad.mutablegames.com:5459/jg42sclivfgl5kh2spnekuntmyk4nuqwhruy72if
 id = "coop-action-rpg"
 title = "Lanterns Below"
 tagline = "Side-view co-op action RPG: tight melee platforming and loot."
+online = true
 
 [[game]]
 id = "tumblefire"
