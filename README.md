@@ -24,7 +24,8 @@ If the latest release has no file for macOS yet, take it from
 [the one before](https://github.com/PNRxA/lily-launcher/releases).
 
 The programs are not signed, hence the warnings. Put the launcher in a folder of your own, not in *Program Files* or
-`/usr`, so that it can update itself. On macOS it only tells you about new versions and opens the download page.
+`/usr`, so that it can update itself. On macOS move it to *Applications* in Finder and start it from there. From
+elsewhere, such as straight from the downloads, it may only be able to open the download page.
 
 Games and settings are in `%LOCALAPPDATA%\lily-launcher\data`, `~/Library/Application Support/lily-launcher` or
 `~/.local/share/lily-launcher`. Saved games are not in there; each game keeps its own.

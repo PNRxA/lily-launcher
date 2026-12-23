@@ -3,7 +3,7 @@
 
 use std::{
     collections::VecDeque,
-    env, fs,
+    env, fs, io,
     path::{Path, PathBuf},
     process::Child,
     sync::{
@@ -27,6 +27,8 @@ use crate::{
 
 /// The launcher's own entry, in the queue and in the cache. No game can be called this.
 const LAUNCHER: &str = "_launcher";
+/// Where a new .app is made ready: next to the old one, as things can only be moved within one disk.
+const BESIDE_APP: &str = ".lily-launcher-update";
 const TICK: Duration = Duration::from_millis(400);
 /// A game that fails within this time failed to start.
 const START_TIME: Duration = Duration::from_secs(10);
@@ -35,7 +37,7 @@ pub struct Config {
     pub data: PathBuf,
     pub bases: Bases,
     pub platform: Platform,
-    /// The launcher's own program, or `None` where it cannot replace itself.
+    /// The launcher's own program, or `None` where it cannot replace itself. In an .app, that is replaced as a whole.
     pub exe: Option<PathBuf>,
     /// Seconds between checks, and between them while a release is being built.
     pub check_every: u64,
@@ -65,13 +67,25 @@ impl Config {
     }
 }
 
-/// Not on a Mac: the program is one part of a sealed .app there.
+/// `None` if the folder it is in cannot be written to. A Mac runs a new download from such a folder, too, until
+/// someone has moved it.
 fn replaceable_exe() -> Option<PathBuf> {
-    let exe = env::current_exe().ok().filter(|_| !cfg!(target_os = "macos"))?;
-    let probe = exe.with_file_name(".write-probe");
+    let mut exe = env::current_exe().ok()?;
+    if cfg!(target_os = "macos") {
+        exe = exe.canonicalize().ok()?; // it may have been started through a link
+        bundle(&exe)?;
+    }
+    // Never inside an .app, which is sealed.
+    let probe = bundle(&exe).unwrap_or(&exe).with_file_name(".write-probe");
     fs::write(&probe, "").ok()?;
     fs::remove_file(probe).ok()?;
     Some(exe)
+}
+
+/// The .app around a Mac's program, whatever the player calls it.
+fn bundle(exe: &Path) -> Option<&Path> {
+    let folder = exe.parent().filter(|f| f.ends_with("Contents/MacOS"))?;
+    folder.ancestors().nth(2).filter(|app| app.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,7 +132,7 @@ pub struct LauncherView {
     pub update: Option<String>,
     /// The tag of that version. A newer release may be waiting for its download, so "the latest" can be another one.
     pub tag: Option<String>,
-    /// Without this there is only the download page.
+    /// Without this, as in a folder that cannot be written to, there is only the download page.
     pub can_install: bool,
     pub job: Option<JobView>,
     /// The new version is in place and needs a restart.
@@ -768,19 +782,21 @@ impl Mind {
         self.jobs += 1;
         let number = self.jobs;
         let cancel = Arc::new(AtomicBool::new(false));
+        let new = format!(".new-{number}");
+        let app = self.config.exe.as_deref().and_then(bundle);
         let job = if id == LAUNCHER {
-            self.launcher_candidate.clone().map(|candidate| (candidate, self.store.cache(), None))
+            let temp = app.map_or_else(|| self.store.cache().join(new), |app| app.with_file_name(BESIDE_APP));
+            self.launcher_candidate.clone().map(|candidate| (candidate, temp, None))
         } else {
             let entry = self.entries.iter().find(|e| e.game.id == id);
-            entry.and_then(|e| Some((e.update()?.clone(), self.store.game(&id), Some(e.game.clone()))))
+            entry.and_then(|e| Some((e.update()?.clone(), self.store.game(&id).join(new), Some(e.game.clone()))))
         };
-        let Some((candidate, home, game)) = job else { return true };
+        let Some((candidate, temp, game)) = job else { return true };
         let (github, sender, platform) = (self.github.clone(), self.sender.clone(), self.config.platform);
-        let cancelled = cancel.clone();
+        let (cancelled, exe) = (cancel.clone(), self.config.exe.clone());
         self.active =
             Some(Active { id, candidate: candidate.clone(), number, cancel, view: JobView::new(Phase::Downloading) });
         thread::spawn(move || {
-            let temp = home.join(format!(".new-{number}"));
             let job = Job {
                 github: &github,
                 sender: &sender,
@@ -788,10 +804,11 @@ impl Mind {
                 cancelled: &cancelled,
                 candidate: &candidate,
                 temp: &temp,
+                exe: exe.as_deref(),
             };
             let result = job.run(game.as_ref(), platform);
             if !matches!(result, Ok(Outcome::Game(_))) {
-                let _ = remove(&temp);
+                let _ = job.clear();
             }
             let _ = sender.send(Message::Done(number, result));
         });
@@ -927,15 +944,17 @@ struct Job<'a> {
     cancelled: &'a AtomicBool,
     candidate: &'a Candidate,
     temp: &'a Path,
+    /// The launcher's own program.
+    exe: Option<&'a Path>,
 }
 
 impl Job<'_> {
     fn run(&self, game: Option<&Game>, platform: Platform) -> Result<Outcome, DownloadError> {
         let unusable = |e: String| DownloadError::Failed(format!("The download is unusable\n{e}"));
-        let disk = |e: std::io::Error| {
+        let disk = |e: io::Error| {
             DownloadError::Failed(format!("Could not save it\nCould not write to {}: {e}", self.temp.display()))
         };
-        remove(self.temp).map_err(disk)?;
+        self.clear().map_err(disk)?;
         fs::create_dir_all(self.temp).map_err(disk)?;
         let archive = self.temp.join("download");
         let sha256 = self.download(&archive)?;
@@ -946,7 +965,7 @@ impl Job<'_> {
         fs::remove_file(&archive).map_err(disk)?;
         let root = launch::content_root(&unpacked);
         let Some(game) = game else {
-            replace_launcher(&root, &self.candidate.tag).map_err(unusable)?;
+            self.replace_launcher(&root).map_err(unusable)?;
             return Ok(Outcome::Launcher(self.candidate.tag.clone()));
         };
         let program = launch::find_program(&root, platform, game.program(platform)).map_err(unusable)?;
@@ -962,6 +981,36 @@ impl Job<'_> {
             repo: game.repo.clone(),
         };
         Ok(Outcome::Game(Box::new(Staged { temp: self.temp.to_owned(), root, record })))
+    }
+
+    /// Where the old .app goes while the new one takes its place.
+    fn old_app(&self) -> PathBuf {
+        self.temp.join("old.app")
+    }
+
+    /// Deletes the job's folder, but never the only launcher there is.
+    fn clear(&self) -> io::Result<()> {
+        let old = self.old_app();
+        if self.exe.and_then(bundle).is_some_and(|app| !app.exists()) && old.exists() {
+            return Err(io::Error::other(format!("the launcher itself is in {}", old.display())));
+        }
+        remove(self.temp)
+    }
+
+    /// Puts the launcher from `root` in the place of the running one.
+    fn replace_launcher(&self, root: &Path) -> Result<(), String> {
+        let tag = &self.candidate.tag;
+        let failed = |e: io::Error| format!("Could not replace the launcher: {e}");
+        let Some((exe, app)) = self.exe.and_then(|exe| Some((exe, bundle(exe)?))) else {
+            let name = format!("{REPO}{}", env::consts::EXE_SUFFIX);
+            try_launcher(root, &name, tag)?;
+            return self_replace::self_replace(root.join(name)).map_err(failed);
+        };
+        let new = launch::find_app(root).ok_or("The archive has no app.")?;
+        // At the same place inside, as the restart looks for it there.
+        let program = exe.strip_prefix(app).expect("inside the app").to_string_lossy();
+        try_launcher(&new, &program, tag)?;
+        swap(app, &new, &self.old_app()).map_err(failed)
     }
 
     /// Announces the next step, unless the player has had enough.
@@ -1008,19 +1057,26 @@ impl Job<'_> {
     }
 }
 
-/// Swaps the running program for the one in `root`, once that has shown that it runs here.
-fn replace_launcher(root: &Path, tag: &str) -> Result<(), String> {
-    let name = format!("{REPO}{}", env::consts::EXE_SUFFIX);
-    launch::make_runnable(root, &name).map_err(|_| format!("The archive has no {name}."))?;
-    let new = root.join(name);
-    let output = std::process::Command::new(&new).arg("--version").output();
+/// Moves `app` to `old`, and `new` to where it was. If that fails, everything is as before.
+fn swap(app: &Path, new: &Path, old: &Path) -> io::Result<()> {
+    fs::rename(app, old)?;
+    fs::rename(new, app).map_err(|e| match fs::rename(old, app) {
+        Ok(()) => e,
+        Err(_) => io::Error::other(format!("{e}. The old one is now in {}", old.display())),
+    })
+}
+
+/// Makes a new launcher show that it runs here, and that it is the right one.
+fn try_launcher(root: &Path, program: &str, tag: &str) -> Result<(), String> {
+    launch::make_runnable(root, program).map_err(|_| format!("The archive has no {program}."))?;
+    let output = std::process::Command::new(root.join(program)).arg("--version").output();
     let output = output.map_err(|e| format!("The new version does not run on this computer: {e}"))?;
     let version = String::from_utf8_lossy(&output.stdout);
     if version.trim() != format!("{REPO} {}", tag.trim_start_matches(['v', 'V'])) {
         let error = String::from_utf8_lossy(&output.stderr);
         return Err(format!("The new version does not run on this computer. {}", error.trim()));
     }
-    self_replace::self_replace(&new).map_err(|e| format!("Could not replace the launcher: {e}"))
+    Ok(())
 }
 
 /// Release notes without the most common Markdown.
@@ -1048,6 +1104,26 @@ fn plain_text(markdown: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_an_app_by_its_path() {
+        let app = |exe: &str| bundle(Path::new(exe)).map(|p| p.to_str().unwrap().to_owned());
+        assert_eq!(app("/Applications/My Lily.app/Contents/MacOS/x").as_deref(), Some("/Applications/My Lily.app"));
+        for other in ["/usr/bin/x", "/a.app/x", "/a/Contents/MacOS/x", "/a.app/Contents/MacOS/b/x", "x"] {
+            assert_eq!(app(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_failed_swap_is_undone() {
+        let dir = env::temp_dir().join(format!("lily-swap-{}", std::process::id()));
+        let (app, new, old) = (dir.join("a.app"), dir.join("new"), dir.join("old"));
+        fs::create_dir_all(&app).unwrap();
+        let missing = swap(&app, &new, &old);
+        let as_before = app.is_dir() && !old.exists();
+        remove(&dir).unwrap();
+        assert!(missing.is_err() && as_before);
+    }
 
     #[test]
     fn notes_are_readable() {

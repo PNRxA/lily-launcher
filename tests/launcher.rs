@@ -511,6 +511,116 @@ fn offers_only_newer_launchers() {
     player.wait("no offer", |v| v.launcher.update.is_none() && v.launcher.tag.is_none());
 }
 
+/// A made-up launcher on a Mac, in an .app that the player has given another name.
+#[cfg(unix)]
+struct MacLauncher {
+    world: World,
+    exe: PathBuf,
+}
+
+#[cfg(unix)]
+impl MacLauncher {
+    const PROGRAM: &str = "Contents/MacOS/lily-launcher";
+
+    fn new(name: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let world = World::new(name);
+        let app = world.temp.0.join("Applications/My Lily.app");
+        let exe = app.join(Self::PROGRAM);
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, says("0.0.1")).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(app.join("Contents/old"), "").unwrap();
+        Self { world, exe }
+    }
+
+    /// Updates it to a release with these files, and returns what came of it.
+    fn update(&self, files: &[Entry]) -> Arc<View> {
+        let archive = file("lily-launcher-99.0.0-macos-universal.zip", zip(files));
+        self.world.fake.releases("lily-launcher", vec![release("v99.0.0", &date(1), vec![archive])]);
+        let exe = Some(self.exe.clone());
+        let player = self.world.start_with(|c| (c.platform, c.exe) = (Platform::Mac, exe));
+        assert!(player.engine.view().launcher.can_install);
+        player.send(Command::UpdateLauncher);
+        player.wait("the end of it", |v| v.launcher.installed.is_some() || v.launcher.error.is_some())
+    }
+
+    /// What the program says, started from where it always was.
+    fn version(&self) -> String {
+        let output = std::process::Command::new(&self.exe).arg("--version").output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// Everything next to the .app, and in its `Contents`.
+    fn files(&self) -> (Vec<String>, Vec<String>) {
+        let contents = self.exe.ancestors().nth(2).unwrap();
+        let names = |dir: &Path| {
+            let mut names: Vec<_> =
+                fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        (names(contents.ancestors().nth(2).unwrap()), names(contents))
+    }
+}
+
+#[cfg(unix)]
+fn says(version: &str) -> String {
+    format!("#!/bin/sh\necho lily-launcher {version}\n")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launcher_in_an_app_is_replaced_as_a_whole() {
+    let mac = MacLauncher::new("mac");
+    // An update before this one was cut off.
+    let leftover = mac.world.temp.0.join("Applications/.lily-launcher-update/unpacked");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join("junk"), "").unwrap();
+
+    let program = format!("Lily Launcher.app/{}", MacLauncher::PROGRAM);
+    let view =
+        mac.update(&[("Lily Launcher.app/Contents/new", b"", 0o644), (&program, says("99.0.0").as_bytes(), 0o755)]);
+    assert_eq!((view.launcher.installed.as_deref(), &view.launcher.error), (Some("v99.0.0"), &None));
+    assert_eq!(mac.files(), (vec!["My Lily.app".into()], vec!["MacOS".into(), "new".into()]));
+    assert_eq!(mac.version(), "lily-launcher 99.0.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bad_app_leaves_the_old_one_alone() {
+    let mac = MacLauncher::new("bad-mac");
+    let program = format!("Lily Launcher.app/{}", MacLauncher::PROGRAM);
+    let (wrong, right) = (says("98.0.0"), says("99.0.0"));
+    let archives: [(&[Entry], &str); 3] = [
+        (&[(&program, wrong.as_bytes(), 0o755)], "does not run on this computer"),
+        (&[("lily-launcher", right.as_bytes(), 0o755)], "The archive has no app."),
+        (&[("Lily Launcher.app/Contents/MacOS/other", right.as_bytes(), 0o755)], "The archive has no Contents/MacOS/"),
+    ];
+    for (files, reason) in archives {
+        let view = mac.update(files);
+        let error = view.launcher.error.as_deref().unwrap_or_default();
+        assert!(error.contains(reason) && view.launcher.installed.is_none(), "{reason}: {:?}", view.launcher);
+        assert_eq!(mac.files(), (vec!["My Lily.app".into()], vec!["MacOS".into(), "old".into()]));
+        assert_eq!(mac.version(), "lily-launcher 0.0.1");
+    }
+}
+
+/// The program was killed, or the disk failed, between moving the old one away and the new one in.
+#[cfg(unix)]
+#[test]
+fn the_only_launcher_is_never_deleted() {
+    let mac = MacLauncher::new("only-mac");
+    let folder = mac.world.temp.0.join("Applications");
+    let old = folder.join(".lily-launcher-update/old.app");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::rename(folder.join("My Lily.app"), &old).unwrap();
+    let program = format!("Lily Launcher.app/{}", MacLauncher::PROGRAM);
+    let view = mac.update(&[(&program, says("99.0.0").as_bytes(), 0o755)]);
+    assert!(view.launcher.error.as_ref().is_some_and(|e| e.contains("the launcher itself is in")), "{view:?}");
+    assert!(old.join(MacLauncher::PROGRAM).is_file());
+}
+
 const OK: (u16, &str) = (200, r#"{"service":"lilypad","status":"ok","version":"1.2.3","rooms":[1]}"#);
 const DRAINING: (u16, &str) = (503, r#"{"service":"lilypad","status":"draining","version":"1.2.3"}"#);
 
