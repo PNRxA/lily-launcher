@@ -350,7 +350,12 @@ impl Mind {
             wake,
         };
         let list = mind.github.cached("games", &mind.github.catalog_url());
-        mind.set_catalog(list.and_then(|c| catalog::parse(&c.body)).unwrap_or_else(catalog::embedded));
+        mind.set_catalog(list.and_then(|c| catalog::parse(&c.body)).unwrap_or_else(|| {
+            let mut built_in = catalog::embedded();
+            // With a made-up GitHub, as in the tests, the real service is left in peace.
+            built_in.online.take_if(|_| mind.config.bases.raw != Bases::default().raw);
+            built_in
+        }));
         if let Some(cached) = mind.cached(LAUNCHER, REPO) {
             mind.set_releases(LAUNCHER, &cached.body);
             mind.checked_at = Some(cached.checked_at);

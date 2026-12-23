@@ -18,6 +18,9 @@
 #
 # The picture is assets/covers/<id>.png or .jpg, 16:9. Without one the launcher paints something.
 
+[online]
+server = "lilypad.mutablegames.com:5459/jg42sclivfgl5kh2spnekuntmyk4nuqwhruy72ift5ld3fvzrmzq"
+
 [[game]]
 id = "coop-action-rpg"
 title = "Lanterns Below"
