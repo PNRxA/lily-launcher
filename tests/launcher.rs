@@ -239,6 +239,8 @@ fn bad_downloads_leave_the_old_version_alone() {
         player.refresh(); // which also starts the update
         let game = player.pond(message, |g| g.error.as_ref().is_some_and(|e| e.contains(message)));
         assert_eq!((game.installed.as_deref(), game.job), (Some("v0.1.0"), None));
+        let error = game.error.unwrap();
+        assert!(error.lines().next().unwrap().len() < 26 && error.lines().count() > 1, "{error}");
         assert_eq!(fs::read(game.dir.unwrap().join("pond.pck")).unwrap(), b"0.1.0");
         assert_eq!(world.folders(), ["0.1.0"], "{message}");
         // It does not try the same again and again.
@@ -256,6 +258,64 @@ fn bad_downloads_leave_the_old_version_alone() {
     world.fake.releases("pond", vec![release("v0.2.0", &date(2), vec![good, sums])]);
     player.refresh();
     player.installed("v0.2.0");
+}
+
+#[test]
+fn only_real_news_is_an_update() {
+    let world = World::new("news");
+    let old = || release("v0.1.0", &date(1), vec![pond("0.1.0", "")]);
+    world.fake.releases("pond", vec![old()]);
+    let player = world.start();
+    player.send(Command::Install("pond".into()));
+    player.installed("v0.1.0");
+    let downloads = || world.fake.count("/storage", 200);
+    let quiet = |hint: Option<&str>, what: &str| {
+        let before = downloads();
+        for _ in 0..3 {
+            player.refresh();
+            std::thread::sleep(Duration::from_millis(100)); // for an update that should not start
+        }
+        let game = player.engine.view().games[0].clone();
+        assert_eq!((game.available, game.replaced, game.job), (None, false, None), "{what}");
+        assert_eq!(game.hint.as_deref(), hint, "{what}");
+        assert_eq!(downloads(), before, "{what}");
+        game.installed.unwrap()
+    };
+
+    quiet(None, "the same release");
+    world.fake.releases("pond", vec![release("v0.1.0", &date(9), vec![pond("0.1.0", "")])]);
+    quiet(None, "the same release, published again");
+    world.fake.releases("pond", vec![release("0.1", &date(9), vec![File { digest: None, ..pond("0.1.0", "") }])]);
+    quiet(None, "the same version by another tag, without a digest");
+    world.fake.releases("pond", vec![release("v0.2.0", &date(2), vec![]), old()]);
+    let hint = format!("v0.2.0 has no {} download", Platform::current().name());
+    quiet(Some(&hint), "a newer release with nothing to download");
+
+    // Another file under the same version is news, once.
+    let fixed = || release("v0.1.0", &date(1), vec![pond("0.1.0", "# fixed")]);
+    world.fake.releases("pond", vec![fixed()]);
+    player.send(Command::SetAutoUpdate(false));
+    player.refresh();
+    let game = player.pond("the replaced file", |g| g.available.is_some());
+    assert_eq!((game.available.as_deref(), game.replaced), (Some("v0.1.0"), true));
+    let before = downloads();
+    player.send(Command::SetAutoUpdate(true));
+    player.pond("the replaced version", |g| g.available.is_none() && g.job.is_none());
+    assert_eq!(downloads(), before + 1);
+    quiet(None, "the replaced file, installed");
+
+    // A release that is taken back stays with those who have it.
+    world.fake.releases("pond", vec![release("v0.2.0", &date(2), vec![pond("0.2.0", "")]), fixed()]);
+    player.refresh();
+    player.installed("v0.2.0");
+    world.fake.releases("pond", vec![fixed()]);
+    assert_eq!(quiet(None, "a withdrawn release"), "v0.2.0");
+    world.fake.releases("pond", vec![release("v0.2.0", &date(2), vec![]), fixed()]);
+    assert_eq!(quiet(None, "a release that lost its files"), "v0.2.0");
+    world.fake.releases("pond", vec![]);
+    assert_eq!(quiet(None, "no releases at all"), "v0.2.0");
+    drop(player);
+    assert_eq!(world.start().installed("v0.2.0").available, None);
 }
 
 #[test]

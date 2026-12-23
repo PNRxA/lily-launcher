@@ -112,6 +112,9 @@ fn status_line(ui: &mut Ui, at: Pos2, width: f32, view: &GameView) -> Option<Dia
             (Some(version), None) if view.installed.is_none() => {
                 (format!("{version}  ·  {}", megabytes(view.size)), FAINT)
             }
+            (Some(version), _) if view.replaced => {
+                (format!("{version} was re-released  ·  {}", megabytes(view.size)), LEAF)
+            }
             (Some(version), None) => (format!("{version} is out  ·  {}", megabytes(view.size)), LEAF),
             (Some(version), Some(hint)) => (format!("{version}  ·  {hint}"), FAINT),
             (None, Some(hint)) => (hint.clone(), FAINT),

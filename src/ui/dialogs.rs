@@ -1,6 +1,6 @@
 //! What opens on top of the library.
 
-use eframe::egui::{Context, Frame, Id, Margin, Modal, Rect, RichText, ScrollArea, Sense, Ui, vec2};
+use eframe::egui::{Context, Frame, Id, Label, Margin, Modal, Rect, RichText, ScrollArea, Sense, Ui, vec2};
 use launcher::{
     NAME, OWNER, REPO, VERSION,
     engine::{Command, Engine, GameView, View},
@@ -79,7 +79,7 @@ fn notes(ui: &mut Ui, game: &GameView) -> bool {
                 ui.label(RichText::new(&note.date).font(body(14.0)).color(FAINT));
             });
             let text = if note.text.is_empty() { "No notes for this release." } else { &note.text };
-            ui.label(RichText::new(text).color(SOFT));
+            text.lines().for_each(|line| note_line(ui, line));
         }
     });
     match row(ui, &[("On GitHub", RAISED), ("Close", CREAM)]) {
@@ -89,6 +89,27 @@ fn notes(ui: &mut Ui, game: &GameView) -> bool {
         }
         clicked => clicked.is_some(),
     }
+}
+
+/// A line of a note. What wraps in a list stays right of the bullet.
+fn note_line(ui: &mut Ui, line: &str) {
+    let text = line.trim_start();
+    if text.is_empty() {
+        return;
+    }
+    let indent = (line.len() - text.len()).min(12) as f32 * 7.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(indent);
+        let text = if let Some(item) = text.strip_prefix("•  ") {
+            ui.label(RichText::new("•").color(PINK));
+            ui.add_space(9.0);
+            item
+        } else {
+            text
+        };
+        ui.add(Label::new(RichText::new(text).color(SOFT)).wrap());
+    });
 }
 
 fn uninstall(ui: &mut Ui, id: &str, game: &GameView, engine: &Engine) -> bool {
@@ -104,9 +125,11 @@ fn uninstall(ui: &mut Ui, id: &str, game: &GameView, engine: &Engine) -> bool {
 
 fn error(ui: &mut Ui, id: &str, game: &GameView, engine: &Engine) -> bool {
     let Some(error) = &game.error else { return true };
+    let (short, details) = error.split_once('\n').unwrap_or((error, ""));
     title(ui, &game.game.title);
+    ui.label(RichText::new(short).font(bold(16.0)).color(CORAL));
     ScrollArea::vertical().max_height(280.0).auto_shrink([false, true]).show(ui, |ui| {
-        ui.add(eframe::egui::Label::new(RichText::new(error).color(SOFT)).selectable(true));
+        ui.add(Label::new(RichText::new(details).color(SOFT)).selectable(true));
     });
     let retry = game.installed.is_none() && game.available.is_some();
     let buttons: &[_] = if retry { &[("Close", RAISED), ("Try again", CREAM)] } else { &[("Close", CREAM)] };

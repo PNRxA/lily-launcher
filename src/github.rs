@@ -167,7 +167,7 @@ impl GitHub {
         if ours.is_some_and(|rest| rest.contains("/releases/download/") && !rest.contains("..")) {
             Ok(())
         } else {
-            Err(DownloadError::Failed(format!("Unexpected download address: {url}")))
+            Err(DownloadError::Failed(format!("Download failed\nUnexpected download address: {url}")))
         }
     }
 
@@ -197,9 +197,9 @@ impl GitHub {
             if !progress(done) {
                 return Err(DownloadError::Cancelled);
             }
-            let n = reader
-                .read(&mut buffer)
-                .map_err(|e| DownloadError::Failed(format!("The download was interrupted: {e}")))?;
+            let n = reader.read(&mut buffer).map_err(|e| {
+                DownloadError::Failed(format!("Download was cut off\nThe download was interrupted: {e}"))
+            })?;
             if n == 0 {
                 break;
             }
@@ -209,10 +209,12 @@ impl GitHub {
             }
             sha.update(&buffer[..n]);
             file.write_all(&buffer[..n])
-                .map_err(|e| DownloadError::Failed(format!("Could not save the download: {e}")))?;
+                .map_err(|e| DownloadError::Failed(format!("Could not save it\nCould not save the download: {e}")))?;
         }
         if done != size {
-            return Err(DownloadError::Failed("The download is incomplete. Please try again.".into()));
+            return Err(DownloadError::Failed(
+                "Download was cut off\nThe download is incomplete. Please try again.".into(),
+            ));
         }
         Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
     }
@@ -237,9 +239,13 @@ fn refusal(status: StatusCode, response: &Response<Body>, now: u64) -> FetchErro
 }
 
 fn expect_ok(status: StatusCode) -> Result<(), DownloadError> {
-    if status == StatusCode::OK { Ok(()) } else { Err(DownloadError::Failed(format!("GitHub answered {status}."))) }
+    if status == StatusCode::OK {
+        Ok(())
+    } else {
+        Err(DownloadError::Failed(format!("Download failed\nGitHub answered {status}.")))
+    }
 }
 
 fn failed(error: &dyn std::fmt::Display) -> DownloadError {
-    DownloadError::Failed(format!("Could not download: {error}"))
+    DownloadError::Failed(format!("Download failed\nCould not download: {error}"))
 }

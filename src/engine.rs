@@ -21,7 +21,7 @@ use crate::{
     github::{Bases, Cached, DownloadError, FetchError, GitHub, now},
     launch,
     online::{Answer, Service},
-    releases::{self, Candidate, Platform, Release, Selection, display, order},
+    releases::{self, Candidate, Platform, Release, Selection, display, order, same},
     store::{Installed, Settings, Staged, Store, remove},
 };
 
@@ -131,6 +131,8 @@ pub struct GameView {
     pub dir: Option<PathBuf>,
     /// The version that can be installed, or updated to.
     pub available: Option<String>,
+    /// It is the installed version, but with other files than before.
+    pub replaced: bool,
     pub size: u64,
     /// About a newer release without a download.
     pub hint: Option<String>,
@@ -138,6 +140,7 @@ pub struct GameView {
     pub known: bool,
     pub job: Option<JobView>,
     pub running: bool,
+    /// A few words, and the details from the second line on.
     pub error: Option<String>,
     pub notes: Vec<Note>,
     pub cover: Option<PathBuf>,
@@ -260,11 +263,14 @@ impl Entry {
     fn update(&self) -> Option<&Candidate> {
         let candidate = self.selection.candidate.as_ref()?;
         let Some(installed) = &self.installed else { return Some(candidate) };
-        let new = order(&candidate.tag, &candidate.published_at) > order(&installed.tag, &installed.published_at);
-        // The downloads of a release can be replaced, too.
-        let replaced =
-            candidate.tag == installed.tag && candidate.sha256.as_ref().is_some_and(|s| *s != installed.sha256);
-        (new || replaced).then_some(candidate)
+        let news = if same(&candidate.tag, &installed.tag) {
+            // Only other files make a difference, whatever the date. What gets installed has this very
+            // checksum, so each of them comes up once.
+            candidate.sha256.as_ref().is_some_and(|s| *s != installed.sha256)
+        } else {
+            order(&candidate.tag, &candidate.published_at) > order(&installed.tag, &installed.published_at)
+        };
+        news.then_some(candidate)
     }
 }
 
@@ -445,8 +451,10 @@ impl Mind {
             {
                 if !status.success() && since.elapsed() < START_TIME {
                     let log = launch::tail(&games.join(&entry.game.id).join("last-run.log"));
-                    entry.error =
-                        Some(format!("{} closed right after it started ({status}).\n{log}", entry.game.title));
+                    entry.error = Some(format!(
+                        "It closed right away\n{} closed right after it started ({status}).\n{log}",
+                        entry.game.title
+                    ));
                 }
                 entry.child = None;
                 changed = true;
@@ -491,7 +499,10 @@ impl Mind {
         let id = &entry.game.id;
         let update = entry.update();
         let platform = self.config.platform.name();
-        let hint = entry.selection.pending.as_ref().map(|(tag, building)| match building {
+        let installed = entry.installed.as_ref().map_or("", |i| &i.tag);
+        let pending = entry.selection.pending.as_ref();
+        let pending = pending.filter(|(tag, _)| !same(tag, installed) && order(tag, "") >= order(installed, ""));
+        let hint = pending.map(|(tag, building)| match building {
             true => format!("{} is being built", display(tag)),
             false => format!("{} has no {platform} download", display(tag)),
         });
@@ -505,6 +516,7 @@ impl Mind {
             installed: entry.installed.as_ref().map(|i| display(&i.tag)),
             dir: entry.installed.as_ref().map(|i| self.store.dir(id, i)),
             available: update.map(|c| display(&c.tag)),
+            replaced: update.is_some_and(|c| same(&c.tag, installed)),
             size: update.map_or(0, |c| c.size),
             hint,
             known: entry.releases.is_some(),
@@ -589,7 +601,7 @@ impl Mind {
                 entry.selection = releases::select(&list, platform, &entry.game.repo, now());
                 entry.releases = Some(list);
             }
-            Err(e) => entry.error = Some(format!("Could not read GitHub's answer: {e}")),
+            Err(e) => entry.error = Some(format!("Could not check for news\nCould not read GitHub's answer: {e}")),
         }
     }
 
@@ -625,7 +637,9 @@ impl Mind {
                     match github.fetch(&game.id, &github.releases_url(&game.repo), max_age) {
                         Ok(cached) => drop(sender.send(Message::Releases(game.id.clone(), cached.body))),
                         Err(FetchError::Status(status)) => {
-                            let error = format!("Could not check for releases: GitHub answered {status}.");
+                            let error = format!(
+                                "Could not check for news\nGitHub answered {status} when asked for the releases."
+                            );
                             let _ = sender.send(Message::Refused(game.id.clone(), error));
                         }
                         Err(e) => return Err(e),
@@ -820,7 +834,7 @@ impl Mind {
                 Ok(installed) => entry.installed = Some(installed),
                 Err(e) => {
                     entry.skip = entry.update().cloned().map(|candidate| Skip { candidate, failed: true });
-                    entry.error = Some(format!("Could not install {}: {e}", entry.game.title));
+                    entry.error = Some(format!("Could not install it\nCould not install {}: {e}", entry.game.title));
                     let _ = remove(&temp);
                 }
             }
@@ -860,10 +874,12 @@ impl Mind {
             Ok(child) => entry.child = Some((child, Instant::now())),
             Err(e) if !dir.join(&installed.program).exists() => {
                 entry.installed = store.load(id);
-                entry.error =
-                    Some(format!("The files of {} are gone; please install it again. ({e})", entry.game.title));
+                entry.error = Some(format!(
+                    "The files are gone\nThe files of {} are gone; please install it again. ({e})",
+                    entry.game.title
+                ));
             }
-            Err(e) => entry.error = Some(format!("Could not start {}: {e}", entry.game.title)),
+            Err(e) => entry.error = Some(format!("Could not start\nCould not start {}: {e}", entry.game.title)),
         }
     }
 
@@ -872,11 +888,13 @@ impl Mind {
         let Some(entry) = self.entry(id) else { return };
         let Some(installed) = &entry.installed else { return };
         if entry.running() || launch::running_from(&store.dir(id, installed)) {
-            entry.error = Some(format!("Please close {} first.", entry.game.title));
+            entry.error = Some(format!("The game is still running\nPlease close {} first.", entry.game.title));
             return;
         }
-        entry.error =
-            store.uninstall(id).err().map(|e| format!("Could not delete everything of {}: {e}", entry.game.title));
+        entry.error = store
+            .uninstall(id)
+            .err()
+            .map(|e| format!("Could not delete it all\nCould not delete everything of {}: {e}", entry.game.title));
         entry.installed = store.load(id);
         self.cancel(id);
     }
@@ -899,9 +917,10 @@ struct Job<'a> {
 
 impl Job<'_> {
     fn run(&self, game: Option<&Game>, platform: Platform) -> Result<Outcome, DownloadError> {
-        let failed = |e: String| DownloadError::Failed(e);
-        let disk =
-            |e: std::io::Error| DownloadError::Failed(format!("Could not write to {}: {e}", self.temp.display()));
+        let unusable = |e: String| DownloadError::Failed(format!("The download is unusable\n{e}"));
+        let disk = |e: std::io::Error| {
+            DownloadError::Failed(format!("Could not save it\nCould not write to {}: {e}", self.temp.display()))
+        };
         remove(self.temp).map_err(disk)?;
         fs::create_dir_all(self.temp).map_err(disk)?;
         let archive = self.temp.join("download");
@@ -909,14 +928,14 @@ impl Job<'_> {
         self.stage(Phase::Installing)?;
 
         let unpacked = self.temp.join("unpacked");
-        archive::unpack(&archive, &self.candidate.name, &unpacked).map_err(failed)?;
+        archive::unpack(&archive, &self.candidate.name, &unpacked).map_err(unusable)?;
         fs::remove_file(&archive).map_err(disk)?;
         let root = launch::content_root(&unpacked);
         let Some(game) = game else {
-            replace_launcher(&root, &self.candidate.tag).map_err(failed)?;
+            replace_launcher(&root, &self.candidate.tag).map_err(unusable)?;
             return Ok(Outcome::Launcher(self.candidate.tag.clone()));
         };
-        let program = launch::find_program(&root, platform, game.program(platform)).map_err(failed)?;
+        let program = launch::find_program(&root, platform, game.program(platform)).map_err(unusable)?;
         launch::make_runnable(&root, &program).map_err(disk)?;
         self.stage(Phase::Installing)?;
         let record = Installed {
@@ -945,8 +964,12 @@ impl Job<'_> {
             (None, Some(url)) => releases::from_sums(&self.github.text(url)?, &c.name),
             _ => None,
         };
-        let wanted =
-            wanted.ok_or_else(|| DownloadError::Failed(format!("There is no checksum for {} yet.", c.name)))?;
+        let wanted = wanted.ok_or_else(|| {
+            DownloadError::Failed(format!(
+                "No checksum yet\nThere is no checksum for {} yet, so it cannot be verified.",
+                c.name
+            ))
+        })?;
 
         let mut view = JobView { total: c.size, ..JobView::new(Phase::Downloading) };
         let mut last = Instant::now();
@@ -965,7 +988,7 @@ impl Job<'_> {
             Ok(sum)
         } else {
             Err(DownloadError::Failed(
-                "The download does not match its checksum, so it was thrown away. Please try again later.".into(),
+                "Download was damaged\nThe download does not match its checksum, so it was thrown away. Please try again later.".into(),
             ))
         }
     }

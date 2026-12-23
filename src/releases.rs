@@ -101,6 +101,11 @@ pub fn display(tag: &str) -> String {
     if version(tag).is_some() { format!("v{}", tag.trim_start_matches(['v', 'V'])) } else { tag.to_owned() }
 }
 
+/// Whether two tags mean the same version, as "v1.0" and "1.0.0" do.
+pub fn same(a: &str, b: &str) -> bool {
+    a == b || version(a).is_some_and(|v| Some(v) == version(b))
+}
+
 /// Published releases, the newest first.
 pub fn published(mut releases: Vec<Release>) -> Vec<Release> {
     releases.retain(|r| !r.draft && !r.prerelease && r.published_at.is_some());
