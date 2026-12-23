@@ -15,19 +15,24 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tomllib
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]
-NAME, VERSION = PACKAGE["name"], PACKAGE["version"]
 LICENCE_NAME = re.compile("^(un)?licen[cs]e|^copying|^notice|OFL|UFL", re.IGNORECASE)
 CODE = {".rs", ".py", ".pl", ".html", ".toml", ".json", ".ttf", ".otf"}
 
 
 def run(*command, **options):
     return subprocess.run([str(c) for c in command], check=True, cwd=ROOT, **options)
+
+
+def metadata(*options):
+    command = ("cargo", "metadata", "--locked", "--format-version", "1", *options)
+    return json.loads(run(*command, capture_output=True, encoding="utf-8").stdout)["packages"]
+
+
+NAME, VERSION = (metadata("--no-deps")[0][key] for key in ("name", "version"))
 
 
 def notices():
@@ -38,9 +43,7 @@ def notices():
 
     tree = ("cargo", "tree", "--locked", "-e", "normal", "--target", "all", "--prefix", "none", "-f", "{p}")
     used = {tuple(line.split()[:2]) for line in run(*tree, capture_output=True, text=True).stdout.splitlines() if line}
-    metadata = ("cargo", "metadata", "--locked", "--format-version", "1")
-    packages = json.loads(run(*metadata, capture_output=True, encoding="utf-8").stdout)["packages"]
-    crates = [p for p in packages if (p["name"], "v" + p["version"]) in used and p["name"] != NAME]
+    crates = [p for p in metadata() if (p["name"], "v" + p["version"]) in used and p["name"] != NAME]
     assert len(crates) > 100, "the dependencies are missing"
     same = {}  # most crates share the very same text
     for p in crates:
@@ -88,6 +91,12 @@ def app(folder, binaries):
     run("codesign", "--verify", "--strict", contents.parent)
 
 
+def anonymous(entry):
+    entry.uid = entry.gid = 0
+    entry.uname = entry.gname = ""
+    return entry
+
+
 def main(platform, *binaries):
     dist = ROOT / "dist"
     name = f"{NAME}-{VERSION}-{platform}"
@@ -106,7 +115,7 @@ def main(platform, *binaries):
         archive = dist / f"{name}.tar.gz"
         shutil.copy(ROOT / "assets/icon.png", folder / f"{NAME}.png")
         with tarfile.open(archive, "w:gz") as tar:
-            tar.add(folder, name, filter=lambda e: e.replace(uid=0, gid=0, uname="", gname="", deep=False))
+            tar.add(folder, name, filter=anonymous)
     else:
         archive = dist / f"{name}.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as out:

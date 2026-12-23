@@ -1,0 +1,128 @@
+# Publishing a release on GitHub, with the tag vX.Y.Z of the version in Cargo.toml, builds the
+# launcher and attaches it to that release. If something fails on the way, "Re-run failed jobs".
+#
+# "Run workflow" is a trial: it builds the same, and leaves the archives with the run.
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The tag has to be the version in Cargo.toml
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::The release needs the tag v$version, as Cargo.toml has version $version."
+            exit 1
+          fi
+
+  test:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: version
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest image there is: it determines the glibc that players need.
+          - { platform: linux-x86_64, os: ubuntu-22.04 }
+          - { platform: windows-x86_64, os: windows-latest }
+          - { platform: macos-universal, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+      - name: Build and pack
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          case "$PLATFORM" in
+            macos-universal)
+              rustup target add aarch64-apple-darwin x86_64-apple-darwin
+              cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+              python3 tools/package.py "$PLATFORM" target/{aarch64,x86_64}-apple-darwin/release/lily-launcher
+              ;;
+            windows-x86_64)
+              cargo build --release --locked
+              python tools/package.py "$PLATFORM" target/release/lily-launcher.exe
+              ;;
+            *)
+              cargo build --release --locked
+              python3 tools/package.py "$PLATFORM" target/release/lily-launcher
+              ;;
+          esac
+      - name: Start what is in the archive
+        run: |
+          mkdir try && cd try
+          case "$RUNNER_OS" in
+            Linux) tar -xf ../dist/*.tar.gz; program=(*/lily-launcher) ;;
+            Windows) 7z x ../dist/*.zip > /dev/null; program=(*/lily-launcher.exe) ;;
+            macOS) unzip -q ../dist/*.zip; program=(*.app/Contents/MacOS/lily-launcher) ;;
+          esac
+          "${program[0]}" --version | grep '^lily-launcher [0-9]'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    needs: [test, build]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # to attach the archives
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cd dist
+          sha256sum -- *.tar.gz *.zip | tee SHA256SUMS
+          # The checksums first: launchers may look at any moment.
+          gh release upload "$TAG" --clobber SHA256SUMS
+          gh release upload "$TAG" --clobber ./*.tar.gz ./*.zip
