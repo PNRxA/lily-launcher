@@ -6,7 +6,7 @@
 //!
 //! While it runs, type a line: `new <id>` publishes a newer version of a game, `empty <id>` one
 //! without downloads, `bad <id>` one with a wrong checksum, `limit` and `ok` switch the rate limit,
-//! `online ok`, `online draining` and so on the state of the service for online play, and
+//! `online ok`, `online draining` and so on the state of the service for online play (`off` for none), and
 //! `launcher <file>` publishes a launcher, as tools/package.py makes it.
 
 #[path = "../tests/fake/mod.rs"]
@@ -98,8 +98,9 @@ fn main() {
     }
     let list = launcher::catalog::EMBEDDED.replace("tagline = ", "online = true\ntagline = ");
     let list = format!("{list}\n[online]\nserver = \"{}\"\n", fake.online_server());
-    fake.put("/raw/PNRxA/lily-launcher/main/games.toml", list);
     let online = |status: &str| {
+        let list = if status == "off" { launcher::catalog::EMBEDDED } else { &list };
+        fake.put("/raw/PNRxA/lily-launcher/main/games.toml", list);
         let body = format!(r#"{{"service":"lilypad","status":"{status}","version":"0.1.0"}}"#);
         fake.online(if status == "ok" { 200 } else { 503 }, &body);
     };

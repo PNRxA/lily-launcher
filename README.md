@@ -1,1 +1,76 @@
-# lily-launcher
+# Lily Launcher
+
+Installs, updates and starts [PNRxA](https://github.com/PNRxA)'s games: one window, one button per game.
+
+![The launcher with five games: one to update, one being installed, two to play, one not released yet](docs/library.png)
+
+*The releases in this picture are made up.*
+
+Games come straight from their GitHub releases, are checked against the published SHA-256 checksum, and are kept
+up to date by themselves (there is a switch for that). Installed games start without the internet, too, and a game
+that is running is never touched. The launcher updates itself the same way.
+
+## Download
+
+From [the latest release](https://github.com/PNRxA/lily-launcher/releases/latest):
+
+| System | File | First start |
+| --- | --- | --- |
+| Windows 10 or later | `…-windows-x86_64.zip` | Unpack it. Windows may warn about an unknown publisher: *More info*, then *Run anyway*. |
+| macOS 11 or later | `…-macos-universal.zip` | Move the app to *Applications*. macOS refuses the first start: open *System Settings*, *Privacy & Security*, and choose *Open Anyway*. |
+| Linux, glibc 2.35 or later | `…-linux-x86_64.tar.gz` | Unpack it and start `lily-launcher`. On X11 it needs `libxkbcommon-x11`, which most desktops have. |
+
+The programs are not signed, hence the warnings. Put the launcher in a folder of your own, not in *Program Files* or
+`/usr`, so that it can update itself. On macOS it only tells you about new versions and opens the download page.
+
+Games and settings are in `%LOCALAPPDATA%\lily-launcher\data`, `~/Library/Application Support/lily-launcher` or
+`~/.local/share/lily-launcher`. Saved games are not in there; each game keeps its own.
+
+## Adding a game
+
+1. Add an entry to [`games.toml`](games.toml), which explains its fields.
+2. Add a 16:9 picture as `assets/covers/<id>.png` or `.jpg`, about 960 × 540.
+
+Launchers that are already installed read both from the `main` branch, so nothing has to be released for that.
+
+### What a game's release has to look like
+
+The launcher takes the newest published release that has a download for the player's system. Drafts and prereleases do
+not count, and until the downloads are there it says "v1.2.0 is being built".
+
+- The tag is a version: `v1.2.0`. The higher one is the newer one.
+- One archive per system, `.zip` or `.tar.gz`, with these words in its name, as in `hearthmoor-1.2.0-linux-x86_64.zip`:
+  - Linux: `linux`
+  - Windows: `windows` or `win64`
+  - macOS: `macos`, and `universal`, `arm64` or `x86_64`
+- Servers go in archives of their own with `server` in the name; the launcher leaves those alone.
+- Inside, at the top or in a single folder: the `.exe`, the `.x86_64`, or the `.app`. If there is more than one, name the
+  right one in `games.toml`.
+
+GitHub computes the checksums by itself. Where it has none, a `SHA256SUMS` file in the release does.
+
+## Developing
+
+It is written in Rust, with [egui](https://github.com/emilk/egui).
+
+```sh
+cargo run                          # the launcher, with the real releases
+cargo run --example fake-github    # made-up releases to try everything with; says how to use them
+cargo test
+```
+
+`src/engine.rs` does the work on a thread of its own and tells the window, in `src/ui/`, what to show.
+`tools/art.py` makes the icon and the covers.
+
+## Releasing the launcher
+
+1. Set the version in `Cargo.toml`, run `cargo check` to have it in `Cargo.lock` too, and push.
+2. Publish a release on GitHub with that version as its tag, like `v0.2.0`.
+
+The [workflow](.github/workflows/release.yml) builds it for all systems and attaches the archives. To try that without a
+release, start the workflow by hand.
+
+## Fonts
+
+[Fraunces](assets/fonts/Fraunces-OFL.txt) and [Nunito](assets/fonts/Nunito-OFL.txt), both under the SIL Open Font
+License. The licences of everything else in the program are in `THIRD-PARTY.txt`, next to it.
