@@ -1,0 +1,36 @@
+# The games in the launcher, in this order. Launchers that are already installed read this file from
+# the main branch, so a new entry reaches players without a new version of the launcher.
+#
+#   id       names the folder on the player's computer; never change it. Lowercase letters, digits, dashes.
+#   repo     the repository under github.com/PNRxA, if it is not the same as the id
+#   title    as shown to players
+#   tagline  one or two short sentences
+#   linux, windows, macos   the program to start, if the launcher does not find it by itself:
+#                           a path inside the archive, below its top folder
+#
+# The picture is assets/covers/<id>.png or .jpg, 16:9. Without one the launcher paints something.
+
+[[game]]
+id = "coop-action-rpg"
+title = "Lanterns Below"
+tagline = "A side-view co-op action RPG with tight melee platforming and loot. Friends drop in at any time."
+
+[[game]]
+id = "tumblefire"
+title = "Tumblefire"
+tagline = "A physics-based party arena shooter for two to eight round fellows with guns."
+
+[[game]]
+id = "hearthmoor"
+title = "Hearthmoor"
+tagline = "A pixel-art civilisation manager set in one shared, persistent world."
+
+[[game]]
+id = "dassie-bay"
+title = "Dassie Bay"
+tagline = "A cozy multiplayer life sim shared by dinosaurs, seals and hyraxes."
+
+[[game]]
+id = "tusk-and-tide"
+title = "Tusk & Tide"
+tagline = "A deckbuilding roguelike for one to four players, up a mountain that grows out of the sea."
