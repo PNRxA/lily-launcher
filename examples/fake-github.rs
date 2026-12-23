@@ -96,10 +96,14 @@ fn main() {
     for (id, versions) in &versions {
         publish(id, versions);
     }
-    let list = launcher::catalog::EMBEDDED.replace("tagline = ", "online = true\ntagline = ");
+    // Without the real service, which nothing made up may contact, and with every game online.
+    let real =
+        |line: &&str| !(line.starts_with("[online]") || line.starts_with("server = ") || line.starts_with("online = "));
+    let plain = launcher::catalog::EMBEDDED.lines().filter(real).collect::<Vec<_>>().join("\n");
+    let list = plain.replace("\ntagline = ", "\nonline = true\ntagline = ");
     let list = format!("{list}\n[online]\nserver = \"{}\"\n", fake.online_server());
     let online = |status: &str| {
-        let list = if status == "off" { launcher::catalog::EMBEDDED } else { &list };
+        let list = if status == "off" { plain.as_str() } else { list.as_str() };
         fake.put("/raw/PNRxA/lily-launcher/main/games.toml", list);
         let body = format!(r#"{{"service":"lilypad","status":"{status}","version":"0.1.0"}}"#);
         fake.online(if status == "ok" { 200 } else { 503 }, &body);

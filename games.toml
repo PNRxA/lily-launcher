@@ -45,3 +45,4 @@ tagline = "A cozy multiplayer life sim shared by dinosaurs, seals and hyraxes."
 id = "tusk-and-tide"
 title = "Tusk & Tide"
 tagline = "A deckbuilding roguelike for one to four mountain climbers."
+online = true
