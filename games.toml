@@ -41,6 +41,7 @@ tagline = "A pixel-art civilisation manager set in one shared, persistent world.
 id = "dassie-bay"
 title = "Dassie Bay"
 tagline = "A cozy multiplayer life sim shared by dinosaurs, seals and hyraxes."
+online = true
 
 [[game]]
 id = "tusk-and-tide"
