@@ -24,6 +24,13 @@ use theme::{CORAL, CREAM, DEEP, FAINT, Icon, LEAF, RAISED, SOFT, body, serif};
 const HEADER: f32 = 92.0;
 const GAP: f32 = 20.0;
 
+const WHY_ONLY_DOWNLOAD: &str = if cfg!(target_os = "macos") {
+    "To let it update itself, move Lily Launcher to the Applications folder in Finder and start it from there."
+} else {
+    "To let it update itself, move Lily Launcher to a folder of your own, not in Program Files or /usr, and start it \
+     from there."
+};
+
 pub struct App {
     engine: Engine,
     art: Art,
@@ -71,6 +78,7 @@ impl App {
 
     /// The offer of a new launcher, at the right of its header.
     fn launcher_update(&mut self, ui: &mut Ui, rect: Rect, launcher: &LauncherView) {
+        let mut details = None;
         let (text, label, sign) = if let Some(version) = &launcher.installed {
             (format!("{NAME} {version} is in place"), "Restart", Icon::Refresh)
         } else if let Some(job) = launcher.job {
@@ -78,11 +86,10 @@ impl App {
             let text = if job.phase == Phase::Downloading { format!("{percent}%") } else { "Almost done".into() };
             (format!("Updating the launcher… {text}"), "", Icon::None)
         } else if let Some(error) = &launcher.error {
-            let short = "The launcher could not be updated";
-            let area = ui.interact(rect, Id::unique("launcher-error"), Sense::hover());
-            area.on_hover_text(error);
-            (short.into(), "Download", Icon::None)
+            details = Some(error.as_str());
+            ("The launcher could not be updated".into(), "Download", Icon::None)
         } else if let Some(version) = &launcher.update {
+            details = (!launcher.can_install).then_some(WHY_ONLY_DOWNLOAD);
             let label = if launcher.can_install { "Update" } else { "Download" };
             (format!("{NAME} {version} is out"), label, Icon::Update)
         } else {
@@ -101,9 +108,17 @@ impl App {
                 CREAM,
             );
         }
-        if label.is_empty()
-            || !theme::button(ui, Id::unique("launcher-update"), button, label, sign, LEAF, false).clicked()
-        {
+        if label.is_empty() {
+            return;
+        }
+        let mut response = theme::button(ui, Id::unique("launcher-update"), button, label, sign, LEAF, false);
+        if let Some(details) = details {
+            // Up to the button, which has them too, so that they never show twice.
+            let area = ui.interact(rect.with_max_x(button.left()), Id::unique("launcher-details"), Sense::hover());
+            area.on_hover_text(details);
+            response = response.on_hover_text(details);
+        }
+        if !response.clicked() {
             return;
         }
         match label {

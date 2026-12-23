@@ -69,6 +69,11 @@ fn pick_app(paths: &[PathBuf]) -> Option<PathBuf> {
     programs.iter().find(|p| p.file_name() == Some(stem)).or(programs.first()).cloned()
 }
 
+/// The .app at the top of an archive.
+pub fn find_app(root: &Path) -> Option<PathBuf> {
+    list(root).into_iter().find(|p| is_app(p))
+}
+
 fn is_app(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "app") && path.is_dir()
 }
