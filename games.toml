@@ -30,6 +30,7 @@ tagline = "Side-view co-op action RPG: tight melee platforming and loot."
 id = "tumblefire"
 title = "Tumblefire"
 tagline = "A physics-based party shooter for two to eight round fellows."
+online = true
 
 [[game]]
 id = "hearthmoor"
