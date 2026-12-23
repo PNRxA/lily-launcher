@@ -7,7 +7,7 @@ use eframe::egui::{
     TextureOptions, TextureWrapMode, Vec2, epaint::RectShape, lerp, pos2, vec2,
 };
 use image::{ImageReader, Limits, imageops};
-use lily_launcher::catalog::COVERS;
+use launcher::catalog::COVERS;
 
 use super::theme::{DEEP, LEAF, POND, mix};
 

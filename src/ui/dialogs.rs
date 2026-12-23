@@ -1,8 +1,8 @@
 //! What opens on top of the library.
 
 use eframe::egui::{Context, Frame, Id, Margin, Modal, Rect, RichText, ScrollArea, Sense, Ui, vec2};
-use lily_launcher::{
-    VERSION,
+use launcher::{
+    NAME, OWNER, REPO, VERSION,
     engine::{Command, Engine, GameView, View},
 };
 
@@ -131,10 +131,10 @@ fn settings(ui: &mut Ui, view: &View, engine: &Engine) -> bool {
         engine.send(Command::SetAutoUpdate(!auto));
     }
     ui.add_space(6.0);
-    ui.label(RichText::new(format!("Lily Launcher {VERSION}")).font(body(14.0)).color(FAINT));
+    ui.label(RichText::new(format!("{NAME} {VERSION}")).font(body(14.0)).color(FAINT));
     match row(ui, &[("GitHub page", RAISED), ("Done", CREAM)]) {
         Some(0) => {
-            open_url(&format!("https://github.com/{}/lily-launcher", lily_launcher::OWNER));
+            open_url(&format!("https://github.com/{OWNER}/{REPO}"));
             false
         }
         clicked => clicked.is_some(),

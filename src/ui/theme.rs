@@ -89,6 +89,15 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     a.lerp_to_gamma(b, t)
 }
 
+/// A light for the state of something: on is full, anything else is a ring.
+pub fn dot(painter: &Painter, center: Pos2, color: Color32, on: bool) {
+    if on {
+        painter.circle_filled(center, 4.0, color);
+    } else {
+        painter.circle_stroke(center, 3.3, Stroke::new(1.5, color));
+    }
+}
+
 /// The ring around whatever the keyboard has reached.
 pub fn focus_ring(ui: &Ui, response: &Response, radius: f32) {
     if response.has_focus() {

@@ -11,7 +11,7 @@ use std::{
 };
 
 use flate2::{Compression, write::GzEncoder};
-use lily_launcher::github::Bases;
+use launcher::github::Bases;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Default)]
@@ -32,6 +32,8 @@ pub struct State {
     pub log: Vec<(String, u16)>,
     /// Answers everything on the API with this.
     pub refuse: Option<Reply>,
+    /// Hangs up on everyone, like no network at all.
+    pub dead: bool,
 }
 
 #[derive(Clone)]
@@ -95,6 +97,20 @@ impl Fake {
         self.state.lock().unwrap().replies.insert(path.into(), reply);
     }
 
+    /// The answer of the online service.
+    pub fn online(&self, status: u16, body: &str) {
+        let mut reply = Reply { status, body: Arc::new(body.into()), ..Reply::default() };
+        if status == 302 {
+            reply.headers.push(("Location".into(), format!("{}{body}", self.url)));
+        }
+        self.state.lock().unwrap().replies.insert("/status".into(), reply);
+    }
+
+    /// Its address, for games.toml. With a pin, as that goes without a certificate.
+    pub fn online_server(&self) -> String {
+        format!("{}/{}", self.url.trim_start_matches("http://"), "a".repeat(52))
+    }
+
     /// Replaces all releases of a repository.
     pub fn releases(&self, repo: &str, releases: Vec<FakeRelease>) {
         let mut json = Vec::new();
@@ -144,6 +160,9 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     let Some(path) = lines.next().and_then(|l| Some(l.split(' ').nth(1)?.split('?').next()?.to_owned())) else {
         return;
     };
+    if state.lock().unwrap().dead {
+        return;
+    }
     let headers: Vec<String> = lines.take_while(|l| !l.is_empty()).collect();
     let known = headers.iter().find_map(|h| h.to_ascii_lowercase().strip_prefix("if-none-match: ").map(str::to_owned));
 

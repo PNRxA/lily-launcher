@@ -14,21 +14,21 @@ use std::{
 
 use directories::ProjectDirs;
 use eframe::egui::{Context, IconData, ViewportBuilder};
-use lily_launcher::{
-    VERSION,
+use launcher::{
+    NAME, REPO, VERSION,
     engine::{Config, Engine},
 };
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
-        println!("lily-launcher {VERSION}");
+        println!("{REPO} {VERSION}");
         return ExitCode::SUCCESS;
     }
     match run(args.iter().any(|a| a == "--restarted")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("lily-launcher: {error}");
+            eprintln!("{REPO}: {error}");
             ExitCode::FAILURE
         }
     }
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 fn run(restarted: bool) -> Result<(), String> {
     let data = match env::var_os("LILY_DATA_DIR") {
         Some(dir) => PathBuf::from(dir),
-        None => ProjectDirs::from("", "", "lily-launcher").ok_or("no home folder")?.data_local_dir().to_owned(),
+        None => ProjectDirs::from("", "", REPO).ok_or("no home folder")?.data_local_dir().to_owned(),
     };
     fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
     let show = data.join("show");
@@ -68,14 +68,14 @@ fn run(restarted: bool) -> Result<(), String> {
     let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").into_rgba8();
     let icon = IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() };
     let viewport = ViewportBuilder::default()
-        .with_app_id("lily-launcher")
-        .with_title("Lily Launcher")
+        .with_app_id(REPO)
+        .with_title(NAME)
         .with_icon(icon)
         .with_inner_size([1200.0, 870.0])
-        .with_min_inner_size([420.0, 480.0]);
+        .with_min_inner_size([560.0, 480.0]);
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     eframe::run_native(
-        "Lily Launcher",
+        NAME,
         options,
         Box::new(|cc| {
             let _ = WINDOW.set(cc.egui_ctx.clone());

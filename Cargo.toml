@@ -7,6 +7,9 @@ description = "Installs, updates and starts PNRxA's games"
 repository = "https://github.com/PNRxA/lily-launcher"
 publish = false
 
+[lib]
+name = "launcher"
+
 [dependencies]
 directories = "6"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "accesskit", "x11", "wayland"] }

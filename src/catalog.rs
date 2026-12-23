@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
-use crate::{OWNER, releases::Platform};
+use crate::{OWNER, online::Service, releases::Platform};
 
 pub const EMBEDDED: &str = include_str!("../games.toml");
 include!(concat!(env!("OUT_DIR"), "/covers.rs"));
@@ -17,6 +17,9 @@ pub struct Game {
     pub title: String,
     #[serde(default)]
     pub tagline: String,
+    /// Whether friends can join through the online service.
+    #[serde(default)]
+    pub online: bool,
     linux: Option<String>,
     windows: Option<String>,
     macos: Option<String>,
@@ -74,11 +77,18 @@ fn line(text: &str, max: usize) -> String {
     text.trim().to_owned()
 }
 
-/// Reads a list and leaves out entries that are not in order. `None` if nothing is left.
-pub fn parse(text: &str) -> Option<Vec<Game>> {
+pub struct Catalog {
+    pub games: Vec<Game>,
+    /// The service for online play, if there is one yet.
+    pub online: Option<Service>,
+}
+
+/// Reads a list and leaves out entries that are not in order. `None` if no game is left.
+pub fn parse(text: &str) -> Option<Catalog> {
     #[derive(Deserialize)]
     struct File {
         game: Vec<toml::Value>,
+        online: Option<toml::Value>,
     }
     let file: File = toml::from_str(text).ok()?;
     let mut seen = HashSet::new();
@@ -89,10 +99,11 @@ pub fn parse(text: &str) -> Option<Vec<Game>> {
         .filter(|game| seen.insert(game.id.clone()))
         .take(200)
         .collect();
-    (!games.is_empty()).then_some(games)
+    let online = file.online.as_ref().and_then(|o| Service::parse(o.get("server")?.as_str()?));
+    (!games.is_empty()).then_some(Catalog { games, online })
 }
 
-pub fn embedded() -> Vec<Game> {
+pub fn embedded() -> Catalog {
     parse(EMBEDDED).expect("the built-in games.toml")
 }
 
@@ -102,7 +113,8 @@ mod tests {
 
     #[test]
     fn the_built_in_list_is_complete() {
-        let games = embedded();
+        let Catalog { games, online } = embedded();
+        assert_eq!(online.is_some(), EMBEDDED.contains("\n[online]"));
         assert_eq!(games.len(), EMBEDDED.matches("\n[[game]]").count());
         for game in games {
             assert!(COVERS.iter().any(|(id, _)| *id == game.id), "{} has no cover", game.id);
@@ -112,9 +124,10 @@ mod tests {
 
     #[test]
     fn bad_entries_are_dropped_and_good_ones_kept() {
+        let titles = |text: &str| Some(parse(text)?.games.into_iter().map(|g| g.title).collect::<Vec<_>>());
         let entry = |id: &str, more: &str| format!("[[game]]\nid = {id:?}\ntitle = \"T\"\n{more}\n");
         for bad in ["", "..", "a/b", "a\\b", "A", "-a", "con", "com1", "a.b", "ä", "a b", &"a".repeat(65)] {
-            assert_eq!(parse(&entry(bad, "")), None, "{bad:?}");
+            assert_eq!(titles(&entry(bad, "")), None, "{bad:?}");
         }
         for bad in [
             "repo = \"..\"",
@@ -124,17 +137,35 @@ mod tests {
             "macos = \"/bin/sh\"",
             "repo = 3",
         ] {
-            assert_eq!(parse(&entry("ok", bad)), None, "{bad}");
+            assert_eq!(titles(&entry("ok", bad)), None, "{bad}");
         }
-        assert_eq!(parse("nonsense ["), None);
-        assert_eq!(parse(""), None);
+        assert_eq!(titles("nonsense ["), None);
+        assert_eq!(titles(""), None);
 
         let text =
             format!("{}{}{}", entry("../x", ""), entry("ok", "future = 1\nlinux = \"bin/run\""), entry("ok", ""));
-        let games = parse(&text).unwrap();
+        let games = parse(&text).unwrap().games;
         assert_eq!(games.len(), 1);
         assert_eq!((games[0].id.as_str(), games[0].repo.as_str()), ("ok", "ok"));
         assert_eq!(games[0].program(Platform::Linux), Some("bin/run"));
-        assert_eq!(parse("[[game]]\nid=\"a\"\ntitle=\"\\u0007 x\\n\"").unwrap()[0].title, "x");
+        assert_eq!(titles("[[game]]\nid=\"a\"\ntitle=\"\\u0007 x\\n\"").unwrap(), ["x"]);
+    }
+
+    #[test]
+    fn the_online_service_is_optional_and_checked() {
+        let game = "[[game]]\nid = \"a\"\ntitle = \"A\"\nonline = true\n";
+        let online = |text: &str| {
+            let catalog = parse(&format!("{game}{text}")).expect("the games, whatever the service");
+            assert!(catalog.games[0].online);
+            catalog.online
+        };
+        assert_eq!(online(""), None);
+        assert_eq!(online("[online]\nserver = \"192.0.2.1:7000\""), Service::parse("192.0.2.1:7000"));
+        let bad = ["", "server = 3", "server = \"http://a.org\"", "url = \"a.org\""];
+        for bad in bad.map(|line| format!("[online]\n{line}")) {
+            assert_eq!(online(&bad), None, "{bad}");
+        }
+        assert_eq!(online("[[online]]\nserver = \"a.org\""), None);
+        assert!(!parse("[[game]]\nid = \"a\"\ntitle = \"A\"").unwrap().games[0].online);
     }
 }

@@ -8,12 +8,12 @@ mod theme;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use eframe::egui::{
-    self, Align2, Color32, Context, Id, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, ViewportCommand,
-    pos2, vec2,
+    self, Align2, Color32, Context, Id, Pos2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    ViewportCommand, WidgetInfo, pos2, vec2,
 };
-use lily_launcher::{
-    OWNER,
-    engine::{Command, Engine, LauncherView, Phase, View},
+use launcher::{
+    NAME, OWNER, REPO,
+    engine::{Command, Engine, LauncherView, Online, Phase, View},
     github::now,
 };
 
@@ -44,8 +44,7 @@ impl App {
         art::paint_cover(ui.painter(), &self.art.lily, logo, 0.0.into(), Color32::WHITE);
         let left = logo.right() + 14.0;
         let painter = ui.painter();
-        let name =
-            painter.text(pos2(left, rect.center().y + 1.0), Align2::LEFT_BOTTOM, "Lily Launcher", serif(27.0), CREAM);
+        let name = painter.text(pos2(left, rect.center().y + 1.0), Align2::LEFT_BOTTOM, NAME, serif(27.0), CREAM);
         let status =
             painter.text(pos2(left + 1.0, rect.center().y + 5.0), Align2::LEFT_TOP, status(view), body(14.5), SOFT);
 
@@ -63,14 +62,18 @@ impl App {
         {
             self.engine.send(Command::Refresh);
         }
-        let from = name.right().max(status.right()) + 24.0;
+        let mut from = name.right().max(status.right());
+        if let Some(online) = view.online {
+            from = from.max(online_play(ui, pos2(status.right() + 22.0, status.center().y), online));
+        }
+        from += 24.0;
         self.launcher_update(ui, Rect::from_x_y_ranges(from..=refresh.left() - 14.0, rect.y_range()), &view.launcher);
     }
 
     /// The offer of a new launcher, at the right of its header.
     fn launcher_update(&mut self, ui: &mut Ui, rect: Rect, launcher: &LauncherView) {
         let (text, label, sign) = if let Some(version) = &launcher.installed {
-            (format!("Lily Launcher {version} is in place"), "Restart", Icon::Refresh)
+            (format!("{NAME} {version} is in place"), "Restart", Icon::Refresh)
         } else if let Some(job) = launcher.job {
             let percent = (job.done * 100).checked_div(job.total).unwrap_or(0);
             let text = if job.phase == Phase::Downloading { format!("{percent}%") } else { "Almost done".into() };
@@ -82,7 +85,7 @@ impl App {
             (short.into(), "Download", Icon::None)
         } else if let Some(version) = &launcher.update {
             let label = if launcher.can_install { "Update" } else { "Download" };
-            (format!("Lily Launcher {version} is out"), label, Icon::Update)
+            (format!("{NAME} {version} is out"), label, Icon::Update)
         } else {
             return;
         };
@@ -113,7 +116,7 @@ impl App {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
             }
-            _ => open_url(&format!("https://github.com/{OWNER}/lily-launcher/releases")),
+            _ => open_url(&format!("https://github.com/{OWNER}/{REPO}/releases")),
         }
     }
 
@@ -139,7 +142,7 @@ impl App {
         for (i, game) in view.games.iter().enumerate() {
             let rect = place(i);
             let mut ui = ui.new_child(UiBuilder::new().scope_id(Id::unique(("card", &game.game.id))).max_rect(rect));
-            if let Some(dialog) = card::show(&mut ui, rect, game, &mut self.art, &self.engine) {
+            if let Some(dialog) = card::show(&mut ui, rect, game, view.online, &mut self.art, &self.engine) {
                 self.dialog = Some(dialog);
             }
         }
@@ -220,6 +223,31 @@ impl eframe::App for App {
             self.dialog = dialogs::show(ui.ctx(), dialog, &view, &self.engine);
         }
     }
+}
+
+/// Whether online play works, next to the status of the games. Returns where it ends.
+fn online_play(ui: &Ui, at: Pos2, online: Online) -> f32 {
+    let (text, color, details) = match online {
+        Online::Checking => ("Checking online play", FAINT, "Asking the service for online play…"),
+        Online::Available => ("Online play available", LEAF, "Hosting and joining friends by code works."),
+        Online::Unavailable => (
+            "Online play unavailable",
+            CORAL,
+            "Joining by code won’t work right now. The games still start, and playing alone or by direct address is \
+             not affected.",
+        ),
+        Online::Offline => {
+            ("You’re offline", CORAL, "Joining by code needs the internet. Installed games still start.")
+        }
+    };
+    let galley = ui.painter().layout_no_wrap(text.into(), body(14.5), SOFT);
+    let rect = Rect::from_min_size(at - vec2(0.0, galley.size().y / 2.0), galley.size() + vec2(13.0, 0.0));
+    theme::dot(ui.painter(), pos2(at.x + 4.0, at.y), color, online == Online::Available);
+    ui.painter().galley(rect.min + vec2(13.0, 0.0), galley, SOFT);
+    let response = ui.interact(rect.expand(4.0), Id::unique("online"), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    response.on_hover_text(details);
+    rect.right()
 }
 
 fn status(view: &View) -> String {

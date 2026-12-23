@@ -5,7 +5,8 @@
 //! ```
 //!
 //! While it runs, type a line: `new <id>` publishes a newer version of a game, `empty <id>` one
-//! without downloads, `bad <id>` one with a wrong checksum, `limit` and `ok` switch the rate limit.
+//! without downloads, `bad <id>` one with a wrong checksum, `limit` and `ok` switch the rate limit, and
+//! `online ok`, `online draining` and so on the state of the service for online play.
 
 #[path = "../tests/fake/mod.rs"]
 mod fake;
@@ -18,7 +19,7 @@ use std::{
 };
 
 use fake::{Fake, FakeRelease, File, Reply, file, release, tar_gz, zip};
-use lily_launcher::releases::Platform;
+use launcher::releases::Platform;
 
 const GAMES: [(&str, &str); 5] = [
     ("coop-action-rpg", "zip"),
@@ -84,19 +85,24 @@ fn main() {
             if *kind == "bad" {
                 files[0].digest = Some(format!("sha256:{}", "0".repeat(64)));
             }
+            let days = if *kind == "empty" { 0 } else { 9 - u64::from(*version).min(9) };
             let notes = "## What's changed\n\n* A made-up change, to have something to read\n* Another one that needs a few \
                          more words, so that it goes on in the next line of the window\n\n**Full Changelog**: nowhere";
-            FakeRelease {
-                notes: notes.into(),
-                ..release(&format!("v0.{version}.0"), &date(9 - u64::from(*version).min(9)), files)
-            }
+            FakeRelease { notes: notes.into(), ..release(&format!("v0.{version}.0"), &date(days), files) }
         };
         fake.releases(id, versions.iter().rev().map(made).collect());
     };
     for (id, versions) in &versions {
         publish(id, versions);
     }
-    fake.put("/raw/PNRxA/lily-launcher/main/games.toml", lily_launcher::catalog::EMBEDDED);
+    let list = launcher::catalog::EMBEDDED.replace("tagline = ", "online = true\ntagline = ");
+    let list = format!("{list}\n[online]\nserver = \"{}\"\n", fake.online_server());
+    fake.put("/raw/PNRxA/lily-launcher/main/games.toml", list);
+    let online = |status: &str| {
+        let body = format!(r#"{{"service":"lilypad","status":"{status}","version":"0.1.0"}}"#);
+        fake.online(if status == "ok" { 200 } else { 503 }, &body);
+    };
+    online("ok");
     fake.releases("lily-launcher", vec![]);
 
     let bases = fake.bases();
@@ -123,7 +129,8 @@ fn main() {
                 fake.refuse(Some(Reply { status: 403, headers: vec![wait], ..Reply::default() }));
             }
             ("ok", _) => fake.refuse(None),
-            _ => println!("new <id>, empty <id>, bad <id>, limit, ok"),
+            ("online", Some(status)) => online(status),
+            _ => println!("new <id>, empty <id>, bad <id>, limit, ok, online <status>"),
         }
         println!("done");
     }

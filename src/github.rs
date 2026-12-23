@@ -15,7 +15,7 @@ use ureq::{
     tls::{RootCerts, TlsConfig},
 };
 
-use crate::{OWNER, VERSION, catalog::Game, store::write_atomic};
+use crate::{OWNER, REPO, VERSION, catalog::Game, store::write_atomic};
 
 /// Where things are. Only tests and development change these.
 #[derive(Clone, Debug)]
@@ -75,7 +75,7 @@ impl GitHub {
             .tls_config(tls)
             .https_only(bases.api.starts_with("https:") && bases.download.starts_with("https:"))
             .http_status_as_error(false)
-            .user_agent(format!("lily-launcher/{VERSION}"))
+            .user_agent(format!("{REPO}/{VERSION}"))
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .timeout_per_read(Some(Duration::from_secs(30)))
@@ -89,7 +89,13 @@ impl GitHub {
     }
 
     pub fn catalog_url(&self) -> String {
-        format!("{}/{OWNER}/lily-launcher/main/games.toml", self.bases.raw)
+        format!("{}/{OWNER}/{REPO}/main/games.toml", self.bases.raw)
+    }
+
+    /// Whether the network is there at all. Costs nothing of the API's allowance.
+    pub fn reachable(&self, timeout: Duration) -> bool {
+        let request = self.agent.head(self.catalog_url()).config().timeout_global(Some(timeout)).build();
+        request.call().is_ok()
     }
 
     /// What the cache has, however old.
@@ -148,7 +154,7 @@ impl GitHub {
     /// Fetches the picture of a game that is newer than this launcher.
     pub fn fetch_cover(&self, game: &Game) -> Option<()> {
         ["png", "jpg"].iter().find_map(|ext| {
-            let url = format!("{}/{OWNER}/lily-launcher/main/assets/covers/{}.{ext}", self.bases.raw, game.id);
+            let url = format!("{}/{OWNER}/{REPO}/main/assets/covers/{}.{ext}", self.bases.raw, game.id);
             let mut response = self.agent.get(url).call().ok().filter(|r| r.status() == StatusCode::OK)?;
             let bytes = response.body_mut().with_config().limit(5 << 20).read_to_vec().ok()?;
             write_atomic(&self.cover_path(&game.id), &bytes).ok()

@@ -10,9 +10,9 @@ use std::{
 };
 
 use fake::{Entry, Fake, File, Reply, file, release, tar_gz, zip};
-use lily_launcher::{
+use launcher::{
     archive,
-    engine::{Command, Config, Engine, GameView, Phase, View},
+    engine::{Command, Config, Engine, GameView, Online, Phase, View},
     releases::Platform,
     store::Store,
 };
@@ -60,6 +60,7 @@ impl World {
         config.bases = self.fake.bases();
         // Only when asked, and then for real.
         (config.check_every, config.check_every_building, config.max_age) = (3600, 3600, 0);
+        (config.online_least, config.online_timeout) = (Duration::ZERO, Duration::from_millis(500));
         config.exe = None;
         change(&mut config);
         let player = Player { engine: Engine::start(config, || {}) };
@@ -391,9 +392,126 @@ fn offers_only_newer_launchers() {
     let player = world.start();
     let view = player.engine.view();
     assert_eq!((view.launcher.update.as_deref(), view.launcher.can_install), (Some("v99.0.0"), false));
-    world.fake.releases("lily-launcher", vec![launcher(lily_launcher::VERSION), launcher("0.0.1")]);
+    world.fake.releases("lily-launcher", vec![launcher(launcher::VERSION), launcher("0.0.1")]);
     player.refresh();
     player.wait("no offer", |v| v.launcher.update.is_none());
+}
+
+const OK: (u16, &str) = (200, r#"{"service":"lilypad","status":"ok","version":"1.2.3","rooms":[1]}"#);
+const DRAINING: (u16, &str) = (503, r#"{"service":"lilypad","status":"draining","version":"1.2.3"}"#);
+
+/// The state of the online service after each of these answers, all but the first asked for by hand.
+fn online_after(world: &World, answers: &[(u16, &str)]) -> Vec<Online> {
+    let asked = || world.fake.state.lock().unwrap().log.iter().filter(|(path, _)| path == "/status").count();
+    let before = asked();
+    world.fake.online(answers[0].0, answers[0].1);
+    // Long enough for the next answer to be there before the next question.
+    let player = world.start_with(|c| c.online_least = Duration::from_millis(500));
+    let mut states = Vec::new();
+    for (i, (status, body)) in answers.iter().enumerate() {
+        if i > 0 {
+            world.fake.online(*status, body);
+            player.refresh();
+        }
+        player.wait("the question", |_| asked() > before + i);
+        std::thread::sleep(Duration::from_millis(100)); // for the answer to arrive
+        states.push(player.engine.view().online.unwrap());
+    }
+    states
+}
+
+fn list_with_service(server: &str) -> String {
+    format!("{LIST}online = true\n[online]\nserver = \"{server}\"\n")
+}
+
+#[test]
+fn shows_whether_online_play_is_available() {
+    use Online::{Available, Checking, Unavailable};
+    let world = World::new("online");
+    world.fake.releases("pond", vec![release("v0.1.0", &date(1), vec![pond("0.1.0", "")])]);
+    // Without a service there is nothing to say.
+    let player = world.start();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(player.engine.view().online, None);
+    assert_eq!(world.fake.count("/status", 404), 0);
+    drop(player);
+
+    world.fake.put("/raw/PNRxA/lily-launcher/main/games.toml", list_with_service(&world.fake.online_server()));
+    world.fake.put("/elsewhere", OK.1);
+    let busy = (429, "");
+    for bad in [
+        DRAINING,
+        (503, r#"{"service":"lilypad","status":"degraded"}"#),
+        (200, DRAINING.1),
+        (503, OK.1),
+        (200, r#"{"service":"other","status":"ok"}"#),
+        (200, "<html>ok</html>"),
+        (200, &format!("{}{}", OK.1, " ".repeat(5000))),
+        (302, "/elsewhere"),
+        (404, ""),
+    ] {
+        assert_eq!(online_after(&world, &[bad]), [Unavailable], "{bad:?}");
+    }
+    assert_eq!(world.fake.count("/elsewhere", 200), 0);
+    assert_eq!(online_after(&world, &[busy, OK]), [Checking, Available]);
+}
+
+#[test]
+fn one_bad_answer_of_the_online_service_is_forgiven() {
+    use Online::{Available, Unavailable};
+    let world = World::new("forgiven");
+    world.fake.put("/raw/PNRxA/lily-launcher/main/games.toml", list_with_service(&world.fake.online_server()));
+    let busy = (429, "");
+    let table = [
+        (OK, Available),
+        (DRAINING, Available),
+        (busy, Available), // which does not count
+        (busy, Available),
+        (DRAINING, Unavailable),
+        (busy, Unavailable),
+        (OK, Available), // a good one counts at once
+        (DRAINING, Available),
+        (OK, Available),
+        (DRAINING, Available),
+    ];
+    assert_eq!(online_after(&world, &table.map(|t| t.0)), table.map(|t| t.1));
+}
+
+#[test]
+fn the_online_service_is_not_pestered_and_blocks_nothing() {
+    let world = World::new("pester");
+    world.fake.releases("pond", vec![release("v0.1.0", &date(1), vec![pond("0.1.0", "")])]);
+    world.fake.put("/raw/PNRxA/lily-launcher/main/games.toml", list_with_service(&world.fake.online_server()));
+    world.fake.online(DRAINING.0, DRAINING.1);
+    let normal = Config::new(PathBuf::new());
+    assert!(normal.online_least >= Duration::from_secs(30) && normal.online_every >= normal.online_least);
+    let player = world.start_with(|c| c.online_least = normal.online_least);
+    player.wait("the bad news", |v| v.online == Some(Online::Unavailable));
+    player.refresh();
+    player.refresh();
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(world.fake.count("/status", 503), 1);
+
+    player.send(Command::Install("pond".into()));
+    assert!(!player.installed("v0.1.0").game.online);
+    assert!(player.engine.view().games[1].game.online);
+}
+
+#[test]
+fn a_silent_service_is_told_from_a_missing_network() {
+    let world = World::new("silent");
+    // Accepts connections and never says anything.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("{}/{}", silent.local_addr().unwrap(), "a".repeat(52));
+    world.fake.put("/raw/PNRxA/lily-launcher/main/games.toml", list_with_service(&server));
+    let player = world.start();
+    player.wait("the timeout", |v| v.online == Some(Online::Unavailable));
+    drop(player);
+
+    world.fake.state.lock().unwrap().dead = true;
+    let view = world.start().wait("the lack of a network", |v| v.online.is_some_and(|o| o != Online::Checking));
+    assert_eq!(view.online, Some(Online::Offline));
+    assert!(view.notice.as_ref().unwrap().contains("out of reach"));
 }
 
 #[test]

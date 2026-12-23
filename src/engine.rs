@@ -16,10 +16,11 @@ use std::{
 };
 
 use crate::{
-    VERSION, archive,
-    catalog::{self, Game},
+    REPO, VERSION, archive,
+    catalog::{self, Catalog, Game},
     github::{Bases, Cached, DownloadError, FetchError, GitHub, now},
     launch,
+    online::{Answer, Service},
     releases::{self, Candidate, Platform, Release, Selection, display, order},
     store::{Installed, Settings, Staged, Store, remove},
 };
@@ -39,6 +40,10 @@ pub struct Config {
     /// Seconds between checks, and between them while a release is being built.
     pub check_every: u64,
     pub check_every_building: u64,
+    /// Between questions to the online service, and the least there has to be, whoever asks.
+    pub online_every: Duration,
+    pub online_least: Duration,
+    pub online_timeout: Duration,
     /// How old an answer may be, in seconds, for a check that nobody asked for.
     pub max_age: u64,
 }
@@ -52,6 +57,9 @@ impl Config {
             exe: replaceable_exe(),
             check_every: 30 * 60,
             check_every_building: 10 * 60,
+            online_every: Duration::from_secs(120),
+            online_least: Duration::from_secs(30),
+            online_timeout: Duration::from_secs(5),
             max_age: 9 * 60,
         }
     }
@@ -60,7 +68,7 @@ impl Config {
 /// Not on a Mac: the program is one part of a sealed .app there.
 fn replaceable_exe() -> Option<PathBuf> {
     let exe = env::current_exe().ok().filter(|_| !cfg!(target_os = "macos"))?;
-    let probe = exe.with_file_name(".lily-launcher-probe");
+    let probe = exe.with_file_name(".write-probe");
     fs::write(&probe, "").ok()?;
     fs::remove_file(probe).ok()?;
     Some(exe)
@@ -91,6 +99,18 @@ pub struct View {
     /// Why they are not.
     pub notice: Option<String>,
     pub launcher: LauncherView,
+    /// `None` as long as there is no such service.
+    pub online: Option<Online>,
+}
+
+/// Whether online play works, as far as anyone can tell from here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Online {
+    Checking,
+    Available,
+    Unavailable,
+    /// It is not the service: there is no network.
+    Offline,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -162,6 +182,8 @@ enum Message {
     Refused(String, String),
     Cover,
     Checked(Result<(), FetchError>),
+    /// With no answer, there was one that says nothing.
+    Online(Service, Option<Online>),
     Progress(u64, JobView),
     Done(u64, Result<Outcome, DownloadError>),
 }
@@ -277,6 +299,14 @@ struct Mind {
     next_check: u64,
     limited_until: u64,
     notice: Option<String>,
+
+    service: Option<Service>,
+    online: Online,
+    /// Bad answers in a row.
+    online_failures: u32,
+    online_checking: bool,
+    next_online: Instant,
+    last_online: Option<Instant>,
 }
 
 impl Mind {
@@ -298,6 +328,12 @@ impl Mind {
             next_check: 0,
             limited_until: 0,
             notice: None,
+            service: None,
+            online: Online::Checking,
+            online_failures: 0,
+            online_checking: false,
+            next_online: Instant::now(),
+            last_online: None,
             config,
             store,
             github,
@@ -306,8 +342,8 @@ impl Mind {
             wake,
         };
         let list = mind.github.cached("games", &mind.github.catalog_url());
-        mind.set_games(list.and_then(|c| catalog::parse(&c.body)).unwrap_or_else(catalog::embedded));
-        if let Some(cached) = mind.cached(LAUNCHER, "lily-launcher") {
+        mind.set_catalog(list.and_then(|c| catalog::parse(&c.body)).unwrap_or_else(catalog::embedded));
+        if let Some(cached) = mind.cached(LAUNCHER, REPO) {
             mind.set_releases(LAUNCHER, &cached.body);
             mind.checked_at = Some(cached.checked_at);
         }
@@ -339,8 +375,8 @@ impl Mind {
         match message {
             Message::Command(command) => self.obey(command),
             Message::Catalog(text) => {
-                if let Some(games) = catalog::parse(&text) {
-                    self.set_games(games);
+                if let Some(catalog) = catalog::parse(&text) {
+                    self.set_catalog(catalog);
                 }
             }
             Message::Releases(id, body) => self.set_releases(&id, &body),
@@ -351,6 +387,7 @@ impl Mind {
             }
             Message::Cover | Message::Quit => {}
             Message::Checked(result) => self.checked(result),
+            Message::Online(service, answer) => self.online_answer(&service, answer),
             Message::Progress(number, view) => {
                 if let Some(active) = self.active.as_mut().filter(|a| a.number == number) {
                     active.view = view;
@@ -364,6 +401,7 @@ impl Mind {
         match command {
             Command::Refresh => {
                 self.asked = true;
+                self.next_online = self.last_online.map_or_else(Instant::now, |last| last + self.config.online_least);
                 self.check(0);
             }
             Command::Install(id) => {
@@ -425,6 +463,7 @@ impl Mind {
             changed |= self.update_games();
         }
         changed |= self.next_job();
+        self.ask_online();
         if !self.checking && now() >= self.next_check.max(self.limited_until) {
             self.check(self.config.max_age);
             changed = true;
@@ -441,6 +480,7 @@ impl Mind {
             checks: self.checks,
             checked_at: self.checked_at,
             notice: self.notice.clone(),
+            online: self.service.as_ref().map(|_| self.online),
             launcher: LauncherView { job: self.job(LAUNCHER), ..self.launcher.clone() },
         };
         *self.view.lock().unwrap() = Arc::new(view);
@@ -493,6 +533,16 @@ impl Mind {
 
     // ---- What there is ----
 
+    fn set_catalog(&mut self, catalog: Catalog) {
+        if self.service != catalog.online {
+            self.service = catalog.online;
+            self.online = Online::Checking;
+            self.online_failures = 0;
+            self.next_online = Instant::now();
+        }
+        self.set_games(catalog.games);
+    }
+
     fn set_games(&mut self, mut games: Vec<Game>) {
         // What is installed stays, even if it is gone from the list.
         for id in self.store.ids() {
@@ -528,7 +578,7 @@ impl Mind {
         let list = if body.is_empty() { Ok(Vec::new()) } else { serde_json::from_str(body) };
         let list = list.map(releases::published);
         if id == LAUNCHER {
-            let found = releases::select(&list.unwrap_or_default(), platform, "lily-launcher", now()).candidate;
+            let found = releases::select(&list.unwrap_or_default(), platform, REPO, now()).candidate;
             self.launcher_candidate = found.filter(|c| order(&c.tag, "") > order(VERSION, ""));
             self.launcher.update = self.launcher_candidate.as_ref().map(|c| display(&c.tag));
             return;
@@ -560,7 +610,7 @@ impl Mind {
             let mut check = || -> Result<(), FetchError> {
                 match github.fetch("games", &github.catalog_url(), max_age) {
                     Ok(cached) => {
-                        for game in catalog::parse(&cached.body).unwrap_or_default() {
+                        for game in catalog::parse(&cached.body).map(|c| c.games).unwrap_or_default() {
                             match games.iter_mut().find(|g| g.id == game.id) {
                                 Some(known) => *known = game,
                                 None => games.push(game),
@@ -581,7 +631,7 @@ impl Mind {
                         Err(e) => return Err(e),
                     }
                 }
-                match github.fetch(LAUNCHER, &github.releases_url("lily-launcher"), max_age) {
+                match github.fetch(LAUNCHER, &github.releases_url(REPO), max_age) {
                     Ok(cached) => drop(sender.send(Message::Releases(LAUNCHER.into(), cached.body))),
                     Err(FetchError::Status(_)) => {}
                     Err(e) => return Err(e),
@@ -623,6 +673,42 @@ impl Mind {
                 Some("GitHub is out of reach, so this may be out of date. Installed games work as always.".into())
             }
         };
+    }
+
+    fn ask_online(&mut self) {
+        let Some(service) =
+            self.service.clone().filter(|_| !self.online_checking && Instant::now() >= self.next_online)
+        else {
+            return;
+        };
+        self.online_checking = true;
+        self.last_online = Some(Instant::now());
+        let (github, sender, timeout) = (self.github.clone(), self.sender.clone(), self.config.online_timeout);
+        thread::spawn(move || {
+            let answer = match service.ask(timeout) {
+                Answer::Available => Some(Online::Available),
+                Answer::TooOften => None,
+                Answer::Unavailable if github.reachable(timeout) => Some(Online::Unavailable),
+                Answer::Unavailable => Some(Online::Offline),
+            };
+            let _ = sender.send(Message::Online(service, answer));
+        });
+    }
+
+    fn online_answer(&mut self, service: &Service, answer: Option<Online>) {
+        self.online_checking = false;
+        if self.service.as_ref() != Some(service) {
+            return; // it has moved meanwhile
+        }
+        self.next_online = Instant::now() + self.config.online_every;
+        let Some(answer) = answer else { return };
+        self.online_failures = if answer == Online::Available { 0 } else { self.online_failures + 1 };
+        // One lost answer happens; it takes two to say that it is gone.
+        if self.online == Online::Available && self.online_failures == 1 {
+            self.next_online = Instant::now() + self.config.online_least;
+        } else {
+            self.online = answer;
+        }
     }
 
     // ---- Installing ----
@@ -798,7 +884,7 @@ impl Mind {
 
 fn limit_notice(until: u64) -> String {
     let minutes = until.saturating_sub(now()).div_ceil(60).max(1);
-    format!("GitHub wants a break from questions. Next check in {minutes} min; installed games work as always.")
+    format!("GitHub allows no more checks for now. Next check in {minutes} min; installed games work as always.")
 }
 
 /// One download, on its own thread.
@@ -878,20 +964,22 @@ impl Job<'_> {
         if sum == wanted {
             Ok(sum)
         } else {
-            Err(DownloadError::Failed("The download does not match its checksum, so it was thrown away.".into()))
+            Err(DownloadError::Failed(
+                "The download does not match its checksum, so it was thrown away. Please try again later.".into(),
+            ))
         }
     }
 }
 
 /// Swaps the running program for the one in `root`, once that has shown that it runs here.
 fn replace_launcher(root: &Path, tag: &str) -> Result<(), String> {
-    let name = format!("lily-launcher{}", env::consts::EXE_SUFFIX);
+    let name = format!("{REPO}{}", env::consts::EXE_SUFFIX);
     launch::make_runnable(root, &name).map_err(|_| format!("The archive has no {name}."))?;
     let new = root.join(name);
     let output = std::process::Command::new(&new).arg("--version").output();
     let output = output.map_err(|e| format!("The new version does not run on this computer: {e}"))?;
     let version = String::from_utf8_lossy(&output.stdout);
-    if version.trim() != format!("lily-launcher {}", tag.trim_start_matches(['v', 'V'])) {
+    if version.trim() != format!("{REPO} {}", tag.trim_start_matches(['v', 'V'])) {
         let error = String::from_utf8_lossy(&output.stderr);
         return Err(format!("The new version does not run on this computer. {}", error.trim()));
     }
