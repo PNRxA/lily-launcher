@@ -13,7 +13,7 @@ use std::{
 };
 
 use directories::ProjectDirs;
-use eframe::egui::{Context, IconData, ViewportBuilder};
+use eframe::egui::{Context, IconData, ViewportBuilder, ViewportCommand};
 use launcher::{
     NAME, REPO, VERSION,
     engine::{Config, Engine},
@@ -79,10 +79,26 @@ fn run(restarted: bool) -> Result<(), String> {
         options,
         Box::new(|cc| {
             let _ = WINDOW.set(cc.egui_ctx.clone());
-            Ok(Box::new(ui::App::new(&cc.egui_ctx, engine, show, exe)))
+            come_when_called(cc.egui_ctx.clone(), show);
+            Ok(Box::new(ui::App::new(&cc.egui_ctx, engine, exe)))
         }),
     )
     .map_err(|e| e.to_string())
+}
+
+/// Starting the launcher once more leaves a file, which brings the window to the front.
+fn come_when_called(ctx: Context, show: PathBuf) {
+    thread::spawn(move || {
+        loop {
+            if show.exists() {
+                let _ = fs::remove_file(&show);
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                ctx.request_repaint();
+            }
+            thread::sleep(Duration::from_millis(400));
+        }
+    });
 }
 
 /// `None` if another launcher is running. After an update the old one may need a moment to go.

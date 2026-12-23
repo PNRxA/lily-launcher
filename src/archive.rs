@@ -77,15 +77,10 @@ impl Unpacker<'_> {
                     _ => return Err(bad(path)),
                 }
             }
-            #[cfg(unix)]
-            {
-                let place = self.root.join(path);
-                fs::create_dir_all(place.parent().expect("a folder"))
-                    .and_then(|()| std::os::unix::fs::symlink(target, &place))
-                    .map_err(|e| format!("Could not unpack {}: {e}", path.display()))?;
-            }
-            #[cfg(not(unix))]
-            return Err(format!("The archive has a link, which Windows does not support: {}", path.display()));
+            let place = self.root.join(path);
+            fs::create_dir_all(place.parent().expect("a folder"))
+                .and_then(|()| symlink(target, &place))
+                .map_err(|e| format!("Could not unpack {}: {e}", path.display()))?;
         }
         let root = self.root.canonicalize().map_err(|e| e.to_string())?;
         for (path, _) in &self.links {
@@ -121,6 +116,15 @@ fn unzip(file: File, out: &mut Unpacker) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+
+/// Downloads for Windows have no links, and making some takes special rights there.
+#[cfg(not(unix))]
+fn symlink(_: &str, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 fn read_link(entry: &mut dyn Read) -> Result<String, String> {

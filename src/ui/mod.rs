@@ -29,14 +29,13 @@ pub struct App {
     art: Art,
     dialog: Option<Dialog>,
     /// Another copy of the launcher asks for this window through this file.
-    show: PathBuf,
     exe: Option<PathBuf>,
 }
 
 impl App {
-    pub fn new(ctx: &Context, engine: Engine, show: PathBuf, exe: Option<PathBuf>) -> Self {
+    pub fn new(ctx: &Context, engine: Engine, exe: Option<PathBuf>) -> Self {
         theme::apply(ctx);
-        Self { engine, art: Art::new(ctx), dialog: None, show, exe }
+        Self { engine, art: Art::new(ctx), dialog: None, exe }
     }
 
     fn header(&mut self, ui: &mut Ui, rect: Rect, view: &View) {
@@ -177,13 +176,8 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if self.show.exists() {
-            let _ = std::fs::remove_file(&self.show);
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-        }
-        // For that, and for "checked 5 min ago".
-        ctx.request_repaint_after(Duration::from_secs(1));
+        // For "checked 5 min ago". Whatever else happens wakes the window by itself.
+        ctx.request_repaint_after(Duration::from_secs(30));
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
