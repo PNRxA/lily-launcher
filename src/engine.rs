@@ -67,7 +67,7 @@ impl Config {
     }
 }
 
-/// `None` if the folder it is in cannot be written to. A Mac runs a new download from such a folder, too, until
+/// `None` if this user cannot replace it. A Mac runs a new download from a folder that cannot be written to, until
 /// someone has moved it.
 fn replaceable_exe() -> Option<PathBuf> {
     let mut exe = env::current_exe().ok()?;
@@ -75,11 +75,31 @@ fn replaceable_exe() -> Option<PathBuf> {
         exe = exe.canonicalize().ok()?; // it may have been started through a link
         bundle(&exe)?;
     }
-    // Never inside an .app, which is sealed.
-    let probe = bundle(&exe).unwrap_or(&exe).with_file_name(".write-probe");
-    fs::write(&probe, "").ok()?;
-    fs::remove_file(probe).ok()?;
-    Some(exe)
+    replaceable(&exe).then_some(exe)
+}
+
+fn replaceable(exe: &Path) -> bool {
+    let probe = probe(exe);
+    // To move a folder one has to be allowed to write to it, too.
+    bundle(exe).is_none_or(writable)
+        && fs::File::options().write(true).create_new(true).open(&probe).is_ok()
+        && fs::remove_file(probe).is_ok()
+}
+
+/// A file to try whether there can be a new one next to it. Never inside an .app, which is sealed.
+fn probe(exe: &Path) -> PathBuf {
+    bundle(exe).unwrap_or(exe).with_file_name(format!(".write-probe-{}", std::process::id()))
+}
+
+#[cfg(unix)]
+fn writable(dir: &Path) -> bool {
+    rustix::fs::access(dir, rustix::fs::Access::WRITE_OK).is_ok()
+}
+
+/// There are no .apps.
+#[cfg(not(unix))]
+fn writable(_: &Path) -> bool {
+    true
 }
 
 /// The .app around a Mac's program, whatever the player calls it.
@@ -132,7 +152,7 @@ pub struct LauncherView {
     pub update: Option<String>,
     /// The tag of that version. A newer release may be waiting for its download, so "the latest" can be another one.
     pub tag: Option<String>,
-    /// Without this, as in a folder that cannot be written to, there is only the download page.
+    /// Without this, as where the player may not write, there is only the download page.
     pub can_install: bool,
     pub job: Option<JobView>,
     /// The new version is in place and needs a restart.
@@ -955,7 +975,7 @@ impl Job<'_> {
             DownloadError::Failed(format!("Could not save it\nCould not write to {}: {e}", self.temp.display()))
         };
         self.clear().map_err(disk)?;
-        fs::create_dir_all(self.temp).map_err(disk)?;
+        make_private(self.temp).map_err(disk)?;
         let archive = self.temp.join("download");
         let sha256 = self.download(&archive)?;
         self.stage(Phase::Installing)?;
@@ -983,7 +1003,7 @@ impl Job<'_> {
         Ok(Outcome::Game(Box::new(Staged { temp: self.temp.to_owned(), root, record })))
     }
 
-    /// Where the old .app goes while the new one takes its place.
+    /// Where the old .app goes while the new one takes its place, if they cannot change places at once.
     fn old_app(&self) -> PathBuf {
         self.temp.join("old.app")
     }
@@ -1057,8 +1077,43 @@ impl Job<'_> {
     }
 }
 
-/// Moves `app` to `old`, and `new` to where it was. If that fails, everything is as before.
+/// Makes a folder for this user alone, and never takes one, or a link, that somebody else put there.
+fn make_private(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir.parent().expect("a folder"))?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(false); // that would take what is there
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Puts `new` in the place of `app`, which ends up in the place of `new`, or in `old`.
 fn swap(app: &Path, new: &Path, old: &Path) -> io::Result<()> {
+    match exchange(app, new) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => swap_in_steps(app, new, old),
+        result => result,
+    }
+}
+
+/// In one step, so that there is an app at any time. `Unsupported` if the disk cannot do that.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exchange(app: &Path, new: &Path) -> io::Result<()> {
+    use rustix::{
+        fs::{CWD, RenameFlags, renameat_with},
+        io::Errno,
+    };
+    let unsupported = [Errno::NOTSUP, Errno::OPNOTSUPP, Errno::INVAL, Errno::NOSYS];
+    renameat_with(CWD, new, CWD, app, RenameFlags::EXCHANGE)
+        .map_err(|e| if unsupported.contains(&e) { io::ErrorKind::Unsupported.into() } else { e.into() })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn exchange(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// If this fails, everything is as before.
+fn swap_in_steps(app: &Path, new: &Path, old: &Path) -> io::Result<()> {
     fs::rename(app, old)?;
     fs::rename(new, app).map_err(|e| match fs::rename(old, app) {
         Ok(()) => e,
@@ -1114,15 +1169,76 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_failed_swap_is_undone() {
-        let dir = env::temp_dir().join(format!("lily-swap-{}", std::process::id()));
-        let (app, new, old) = (dir.join("a.app"), dir.join("new"), dir.join("old"));
-        fs::create_dir_all(&app).unwrap();
-        let missing = swap(&app, &new, &old);
-        let as_before = app.is_dir() && !old.exists();
+    /// Runs a test in a folder of its own.
+    fn with_folder(name: &str, test: impl FnOnce(&Path)) {
+        let dir = env::temp_dir().join(format!("lily-engine-{}-{name}", std::process::id()));
+        let _ = remove(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        test(&dir);
         remove(&dir).unwrap();
-        assert!(missing.is_err() && as_before);
+    }
+
+    #[test]
+    fn swaps_apps_at_once_or_in_steps() {
+        with_folder("swap", |dir| {
+            let (app, new, old) = (dir.join("a.app"), dir.join("new"), dir.join("old"));
+            fs::create_dir_all(app.join("before")).unwrap();
+            for swap in [swap, swap_in_steps] {
+                assert!(swap(&app, &new, &old).is_err()); // there is no new one
+                assert!(app.join("before").is_dir() && !old.exists());
+            }
+            fs::create_dir_all(new.join("after")).unwrap();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                exchange(&app, &new).unwrap();
+                assert!(app.join("after").is_dir() && new.join("before").is_dir());
+                exchange(&app, &new).unwrap();
+            }
+            swap_in_steps(&app, &new, &old).unwrap();
+            assert!(app.join("after").is_dir() && old.join("before").is_dir() && !new.exists());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_what_can_be_moved_is_replaceable() {
+        use std::os::unix::fs::PermissionsExt;
+        with_folder("rights", |dir| {
+            let app = dir.join("Lily.app");
+            let exe = app.join("Contents/MacOS/lily-launcher");
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            assert!(replaceable(&exe) && replaceable(&dir.join("lily-launcher")));
+            let allow = |dir: &Path, mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+            for dir in [dir, &app] {
+                allow(dir, 0o555);
+                let (can, everything) = (replaceable(&exe), fs::write(dir.join("root"), "").is_ok());
+                allow(dir, 0o755);
+                // Nothing stops root.
+                assert_eq!(can, everything, "{}", dir.display());
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planted_links_are_not_followed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        with_folder("links", |dir| {
+            let (file, folder, exe) = (dir.join("file"), dir.join("folder"), dir.join("lily-launcher"));
+            fs::write(&file, "precious").unwrap();
+            fs::create_dir(&folder).unwrap();
+
+            symlink(&file, probe(&exe)).unwrap();
+            assert!(!replaceable(&exe));
+            assert_eq!(fs::read(&file).unwrap(), b"precious");
+
+            let temp = dir.join("temp");
+            symlink(&folder, &temp).unwrap();
+            assert!(make_private(&temp).is_err() && make_private(&folder).is_err());
+            fs::remove_file(&temp).unwrap();
+            make_private(&temp).unwrap();
+            assert_eq!(temp.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        });
     }
 
     #[test]
