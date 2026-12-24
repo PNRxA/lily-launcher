@@ -37,6 +37,7 @@ online = true
 id = "hearthmoor"
 title = "Hearthmoor"
 tagline = "A pixel-art civilisation manager set in one shared, persistent world."
+online = true
 
 [[game]]
 id = "dassie-bay"
