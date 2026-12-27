@@ -50,3 +50,9 @@ id = "tusk-and-tide"
 title = "Tusk & Tide"
 tagline = "A deckbuilding roguelike for one to four mountain climbers."
 online = true
+
+[[game]]
+id = "knellwake"
+title = "Knellwake"
+tagline = "A co-op action RPG in live 3D pixel art: wake the bells, lay the dead to rest."
+online = true
