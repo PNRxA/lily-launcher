@@ -19,6 +19,10 @@ on:
         description: Publish this version as a release, if everything succeeds
         type: boolean
         default: false
+      notes:
+        description: Release notes in Markdown, above the ones GitHub generates (\n starts a new line)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -178,6 +182,8 @@ jobs:
         run: tools/attach.sh dist/*
       - name: Make the release
         if: github.event_name == 'workflow_dispatch'
+        env:
+          NOTES: ${{ inputs.notes }}
         run: |
           # Again, now that drafts can be seen. A draft that an earlier attempt of this run left behind goes away.
           fail() { echo "::error::$1"; exit 1; }
@@ -201,9 +207,13 @@ jobs:
           latest=false
           if [[ "$newest" == "$TAG" ]]; then latest=true; fi
           (cd dist && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
+          # GitHub's form has a single line for the notes, so \n stands for a line break.
+          NOTES=${NOTES//'\n'/$'\n'}
+          notes=()
+          if [[ "$NOTES" == *[![:space:]]* ]]; then notes=(--notes "$NOTES"); fi
           # A draft until all files are uploaded, so nobody sees a release without them.
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest="$latest" \
-            "$RUNNER_TEMP/SHA256SUMS" dist/*
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes "${notes[@]}" \
+            --latest="$latest" "$RUNNER_TEMP/SHA256SUMS" dist/*
 
   publish-mac:
     needs: [version, publish, mac]

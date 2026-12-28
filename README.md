@@ -82,6 +82,10 @@ The [workflow](.github/workflows/release.yml) builds and tests it for all system
 succeeded, it makes the tag and the release, like `v0.2.0`, with their archives. The one for macOS is added when it is
 ready, which can take hours, as GitHub has few Macs. Without *publish* it is a trial, and nothing is released.
 
+GitHub lists the changes in the release by itself. What you write in *notes*, in Markdown, goes above that. The field
+has only one line, so write `\n` where a new line should start. Longer notes are easier from a file:
+`gh workflow run release.yml -f publish=true -F notes=@notes.md`. There, too, a `\n` in the text becomes a new line.
+
 Publishing a release on GitHub by hand, with the version as its tag, still works: the workflow then attaches the
 archives to it. Prereleases can only be made that way.
 
